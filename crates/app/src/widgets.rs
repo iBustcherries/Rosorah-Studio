@@ -195,8 +195,10 @@ impl State {
                         .collect::<Vec<_>>()
                         .join("\n")
                 } else {
-                    // The ticker: every game on one scrolling line.
-                    rows.join("     •     ")
+                    // The ticker: every game on one scrolling line, each league's games together.
+                    let mut rows = rows;
+                    rows.sort_by_key(|r| r.split(" · ").next().unwrap_or("").to_owned());
+                    rows.join(TICKER_GAP)
                 };
                 if status.is_empty() { format!("{label}\n{body}") } else { format!("{label} · {status}\n{body}") }
             }
@@ -843,6 +845,8 @@ fn render_value(s: &Settings, text: &str, value: u64) -> anyhow::Result<Frame> {
 include!("widget_paint.rs");
 include!("responsive_widgets.rs");
 include!("widget_design.rs");
+/// Between games on the sports ticker.
+const TICKER_GAP: &str = "     •     ";
 fn render_frame(s: &Settings, text: &str, value: u64, elapsed: f32) -> anyhow::Result<Frame> {
     if s.kind == Kind::Text {
         return Ok(text_card(s, text));

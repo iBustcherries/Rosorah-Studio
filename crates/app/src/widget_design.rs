@@ -3084,14 +3084,99 @@ fn polished_info(s: &Settings, text: &str, elapsed: f32) -> Frame {
 
 // ---------- Sports ----------
 
+/// The ticker's games grouped by league, in order; empty when a line has no league (a message).
+fn ticker_groups(body: &str) -> Vec<(&str, Vec<&str>)> {
+    let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
+    for row in body.split(TICKER_GAP) {
+        let Some((league, game)) = row.split_once(" · ") else { return Vec::new() };
+        match groups.last_mut() {
+            Some((last, games)) if *last == league => games.push(game),
+            _ => groups.push((league, vec![game])),
+        }
+    }
+    groups
+}
+/// A scrolling ticker with the current league pinned at the left. Each league's tag scrolls in
+/// ahead of its first game and merges into the pinned one as it gets there.
+#[allow(clippy::too_many_arguments)]
+fn league_ticker(l: &Look, p: &mut Paint, s: &Settings, groups: &[(&str, Vec<&str>)], area: Area, size: f32, fg: [u8; 4], elapsed: f32) {
+    let mid = area.y + area.h / 2.;
+    let tag = (size * 0.45).max(10.);
+    let gap = size * 0.9;
+    let pill_w = |league: &str| l.width(Role::Label, league, tag) + tag * 1.4;
+    let dot = l.width(Role::Title, "•", size);
+    // Lay one round out along a line: (x, text, is a league tag), and where each league starts and its tag ends.
+    let (mut pieces, mut starts, mut x) = (Vec::new(), Vec::new(), 0.);
+    for (league, games) in groups {
+        starts.push((*league, x, x + pill_w(league)));
+        pieces.push((x, *league, true));
+        x += pill_w(league) + gap;
+        for (i, game) in games.iter().enumerate() {
+            if i > 0 {
+                pieces.push((x, "•", false));
+                x += dot + gap;
+            }
+            pieces.push((x, *game, false));
+            x += l.width(Role::Title, game, size) + gap * 2.;
+        }
+    }
+    let badge = groups.iter().map(|(league, _)| pill_w(league)).fold(0., f32::max);
+    let left = area.x + badge + 16.;
+    // The round repeats back to back, as many times as it takes to fill the line.
+    let cycle = x.max(1.);
+    let offset = (elapsed * s.sports.speed as f32) % cycle;
+    let first = if s.sports.rightward { offset - cycle } else { -offset };
+    let mut clip = sports_canvas(s);
+    let rounds = ((area.right() - left) / cycle).ceil() as usize + 1;
+    for round in (0..=rounds).map(|k| first + k as f32 * cycle) {
+        for &(at, text, league) in &pieces {
+            let x = left + round + at;
+            if x > area.right() || x + area.w < left {
+                continue;
+            }
+            if league {
+                l.pill(&mut clip, text, x + pill_w(text), mid, tag, fade(l.accent, 0.3), l.ink(l.accent));
+            } else {
+                let c = if text == "•" { l.sec } else { fg };
+                l.text(&mut clip, Role::Title, text, x, mid + size * 0.36, size, c, l.width(Role::Title, text, size) + 2.);
+            }
+        }
+    }
+    // Keep the scrolling line between the pinned league and the panel's edge, fading at both ends.
+    for py in area.y as i32..area.bottom() as i32 {
+        for px in left as i32..area.right() as i32 {
+            let o = ((py as u32 * p.width + px as u32) * 4) as usize;
+            let c = [clip.pixels[o], clip.pixels[o + 1], clip.pixels[o + 2], clip.pixels[o + 3]];
+            let edge = ((px as f32 - left) / 40.).min((area.right() - px as f32) / 40.).clamp(0., 1.);
+            if c[3] > 0 {
+                p.blend(px, py, c, edge);
+            }
+        }
+    }
+    // The pinned league is whichever league is passing its edge; while a tag is arriving it fades in over the last one.
+    let at = (-first).rem_euclid(cycle);
+    let current = starts.iter().rposition(|&(_, start, _)| start <= at).unwrap_or(starts.len() - 1);
+    let (league, start, end) = starts[current];
+    let t = ((at - start) / (end - start).max(1.)).clamp(0., 1.);
+    let previous = starts[(current + starts.len() - 1) % starts.len()].0;
+    let shown: &[(&str, f32)] = if previous == league { &[(league, 1.)] } else { &[(previous, 1. - t), (league, t)] };
+    for &(text, alpha) in shown {
+        if alpha > 0. {
+            l.pill(p, text, area.x + pill_w(text), mid, tag, fade(fade(l.accent, 0.3), alpha), fade(l.ink(l.accent), alpha));
+        }
+    }
+}
+
 fn responsive_sports(s: &Settings, text: &str, elapsed: f32) -> Frame {
     let l = Look::new(s);
     let mut p = sports_canvas(s);
     let (header, body) = text.split_once('\n').unwrap_or((text, ""));
     // A strip across the video: the heading sits at the left so the scores get the full height.
     let strip = p.width >= p.height * 8;
+    let groups = if s.sports.layout == ScoreLayout::Ticker { ticker_groups(body) } else { Vec::new() };
     let mut area = l.panel(&mut p, if strip { "" } else { header }, false);
-    if strip && !header.is_empty() {
+    // A ticker with leagues shows the current league at the left instead of the heading.
+    if strip && !header.is_empty() && groups.is_empty() {
         let tag = (area.h * 0.3).clamp(10., 22.);
         let w = l.width(Role::Label, header, tag).min(area.w * 0.25);
         l.text(&mut p, Role::Label, header, area.x + 4., area.y + area.h / 2. + tag * 0.36, tag, l.sec, w);
@@ -3099,6 +3184,10 @@ fn responsive_sports(s: &Settings, text: &str, elapsed: f32) -> Frame {
     }
     let fg = if l.retro_window() { l.field_fg } else { l.fg };
     let size = (s.font_size as f32).min(area.h * 0.45).clamp(14., 64.);
+    if !groups.is_empty() {
+        league_ticker(&l, &mut p, s, &groups, area, size, fg, elapsed);
+        return p.finish();
+    }
     if s.sports.layout == ScoreLayout::Ticker {
         let base = area.y + area.h / 2. + size * 0.36;
         let length = l.width(Role::Title, body, size);
