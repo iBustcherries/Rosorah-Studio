@@ -3247,7 +3247,7 @@ fn responsive_sports(s: &Settings, text: &str, elapsed: f32) -> Frame {
         let status_w = if status.is_empty() { 0. } else { l.width(Role::Label, &status, tag) + tag * 1.4 };
         l.text(&mut p, Role::Display, main, x, mid + size * 0.36, size, fg, card.right() - x - status_w - 24.);
         if !status.is_empty() {
-            let live = status.contains('Q') || status.contains("Half") || status.contains("OT");
+            let live = !status.contains("Final") && ["Q", "Half", "OT", "Quarter", "Progress"].iter().any(|w| status.contains(w));
             l.pill(&mut p, &status, card.right() - 12., mid, tag, if live { fade([235, 57, 64, 255], 0.9) } else { l.surface }, if live { [255; 4] } else { l.sec });
         }
     }

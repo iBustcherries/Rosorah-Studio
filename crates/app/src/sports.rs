@@ -203,23 +203,31 @@ fn parse(league: League, g: &Value) -> Option<Game> {
     if home.is_empty() || away.is_empty() {
         return None;
     }
-    let status = s(g, "status");
-    let lower = status.to_lowercase();
+    let raw = s(g, "status");
+    let lower = raw.to_lowercase();
+    let number = |k: &str| g[k].as_u64();
+    let (away_score, home_score) = (number("visitor_team_score").unwrap_or(0), number("home_team_score").unwrap_or(0));
+    // NFL games have no period number, so a score or the quarter in the status also means it's on.
+    let period = number("period").or(number("quarter")).unwrap_or(0);
     let state = if lower.contains("final") || s(g, "status_state") == "post" {
         2
-    } else if g["period"].as_u64().unwrap_or(0) > 0 || s(g, "status_state") == "in" {
+    } else if period > 0 || s(g, "status_state") == "in" || away_score + home_score > 0 || ["qtr", "quarter", "half", "overtime", "progress"].iter().any(|w| lower.contains(w)) {
         1
     } else {
         0
     };
     let score = if state == 0 {
-        "vs".into()
+        format!("{away} vs {home}")
     } else {
-        format!(
-            "{} – {}",
-            g["visitor_team_score"].as_u64().unwrap_or(0),
-            g["home_team_score"].as_u64().unwrap_or(0)
-        )
+        format!("{away} {away_score}   {home} {home_score}")
+    };
+    // While it's on: the clock, then the quarter (Q3, OT, 2OT), or "Halftime".
+    let status = if state != 1 || lower.contains("half") || period == 0 {
+        raw
+    } else {
+        let clock = s(g, "time").trim().to_owned();
+        let quarter = match period { 1..=4 => format!("Q{period}"), 5 => "OT".into(), n => format!("{}OT", n - 4) };
+        if clock.is_empty() || clock.to_lowercase().contains("final") { quarter } else { format!("{clock} {quarter}") }
     };
     Some(Game {
         league,
@@ -239,6 +247,21 @@ mod tests {
     fn parses_final_without_live_clock() {
         let g=parse(League::Nba,&serde_json::json!({"home_team":{"abbreviation":"BOS"},"visitor_team":{"abbreviation":"NYK"},"home_team_score":105,"visitor_team_score":98,"status":"Final","period":4})).unwrap();
         assert_eq!(g.state, 2);
-        assert_eq!(g.score, "98 – 105");
+        assert_eq!(g.score, "NYK 98   BOS 105");
+        assert_eq!(g.status, "Final");
+    }
+    #[test]
+    fn live_games_show_scores_then_clock_and_quarter() {
+        let nba = parse(League::Nba, &serde_json::json!({"home_team":{"abbreviation":"BOS"},"visitor_team":{"abbreviation":"NYK"},"home_team_score":61,"visitor_team_score":58,"status":"3rd Qtr","period":3,"time":"5:32"})).unwrap();
+        assert_eq!((nba.state, nba.score.as_str(), nba.status.as_str()), (1, "NYK 58   BOS 61", "5:32 Q3"));
+        // NFL games carry no period: a score, or the quarter in the status, is enough.
+        let nfl = parse(League::Nfl, &serde_json::json!({"home_team":{"abbreviation":"KC"},"visitor_team":{"abbreviation":"BUF"},"home_team_score":7,"visitor_team_score":3,"status":"2nd Quarter"})).unwrap();
+        assert_eq!((nfl.state, nfl.score.as_str(), nfl.status.as_str()), (1, "BUF 3   KC 7", "2nd Quarter"));
+        let kickoff = parse(League::Nfl, &serde_json::json!({"home_team":{"abbreviation":"KC"},"visitor_team":{"abbreviation":"BUF"},"home_team_score":0,"visitor_team_score":0,"status":"1st Quarter"})).unwrap();
+        assert_eq!(kickoff.state, 1);
+        let later = parse(League::Nfl, &serde_json::json!({"home_team":{"abbreviation":"KC"},"visitor_team":{"abbreviation":"BUF"},"status":"8:20 PM ET"})).unwrap();
+        assert_eq!((later.state, later.score.as_str()), (0, "BUF vs KC"));
+        let half = parse(League::Nba, &serde_json::json!({"home_team":{"abbreviation":"BOS"},"visitor_team":{"abbreviation":"NYK"},"home_team_score":50,"visitor_team_score":48,"status":"Halftime","period":2,"time":""})).unwrap();
+        assert_eq!(half.status, "Halftime");
     }
 }

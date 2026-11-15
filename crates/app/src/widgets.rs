@@ -165,14 +165,7 @@ impl State {
                 let rows: Vec<_> = games
                     .iter()
                     .map(|g| {
-                        format!(
-                            "{} · {} {} {} · {}",
-                            g.league.label(),
-                            g.away,
-                            g.score,
-                            g.home,
-                            g.status
-                        )
+                        format!("{} · {} · {}", g.league.label(), g.score, g.status)
                     })
                     .collect();
                 let body = if rows.is_empty() {
