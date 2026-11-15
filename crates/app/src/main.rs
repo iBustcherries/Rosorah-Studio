@@ -7,6 +7,7 @@ mod audio_fx;
 mod automations;
 mod automation_preview;
 mod backups;
+mod drive_paths;
 mod profiles;
 mod alert_guide;
 mod alert_samples;
@@ -318,7 +319,13 @@ fn main() -> Result<()> {
         return media::render_demo(&project, &output, seconds);
     }
     let project_path = project_path.unwrap_or_else(|| profiles::path(&profiles::current()));
-    let (project, notice) = profiles::open(&project_path)?;
+    let (mut project, mut notice) = profiles::open(&project_path)?;
+    // A project last saved on the other system (Windows or Linux) gets this system's file paths.
+    if let Ok(moved @ 1..) = drive_paths::localize(&mut project, cfg!(windows)) {
+        let _ = project.save(&project_path);
+        let note = format!("Changed {moved} file paths to match this computer's drives");
+        notice = Some(notice.map_or(note.clone(), |n| format!("{n}. {note}")));
+    }
     let screenshot = option(&args, "--screenshot").map(PathBuf::from);
     let page = option(&args, "--page").unwrap_or("studio".into());
     let viewport = eframe::egui::ViewportBuilder::default()

@@ -1165,6 +1165,13 @@ pub struct AlertBus {
     pub gain_db: f32,
     pub muted: bool,
 }
+/// One folder (usually a drive) as Windows and Linux name it, such as `D:\` and `/run/media/you/Stuff`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DrivePath {
+    pub windows: String,
+    pub linux: String,
+}
 /// When Rosorah makes timestamped project backups, and how many it keeps.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -1208,6 +1215,10 @@ pub struct Preferences {
     pub speech: Speech,
     #[serde(default)]
     pub backups: BackupPolicy,
+    /// The same folder as Windows and Linux see it, so file paths can be changed to match the
+    /// system the project is opened on.
+    #[serde(default)]
+    pub drive_paths: Vec<DrivePath>,
     #[serde(default)]
     pub alert_bus: AlertBus,
     #[serde(default)]
@@ -1447,6 +1458,7 @@ impl Default for Project {
             }],
             preferences: Preferences {
                 backups: Default::default(),
+                drive_paths: Vec::new(),
                 alert_bus: Default::default(),
                 widget_styles: Default::default(),
                 locked_canvases:Vec::new(),

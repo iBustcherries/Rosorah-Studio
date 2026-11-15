@@ -1610,6 +1610,12 @@ impl Studio {
     }
     /// Switches to another project (imported, restored or recovered), preparing its scene lists.
     fn adopt_project(&mut self, mut project: Project) {
+        // A project from the other system (Windows or Linux) gets this one's file paths; one that
+        // has no drive pairs of its own uses the ones set here.
+        if project.preferences.drive_paths.is_empty() {
+            project.preferences.drive_paths = self.project.preferences.drive_paths.clone();
+        }
+        let moved = crate::drive_paths::localize(&mut project, cfg!(windows)).unwrap_or(0);
         project.prepare_workspace();
         project.ensure_alert_channels();
         project.merge_alert_boxes();
@@ -1624,6 +1630,9 @@ impl Studio {
         self.canvas = 0;
         self.edit_history = crate::edit_history::History::new(&self.project);
         self.notify_changed();
+        if moved > 0 {
+            self.tell(format!("Changed {moved} file paths to match this computer's drives"));
+        }
     }
     /// Saves the project, then keeps a timestamped copy of it in the backups folder.
     fn back_up(&mut self, reason: &str) -> Result<PathBuf, String> {
@@ -1638,6 +1647,47 @@ impl Studio {
             self.backup_due = false;
         }
         result
+    }
+    /// Folders that are the same on Windows and Linux, so projects and backups find their files on both.
+    fn drive_paths_settings(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+        ui.strong("Windows and Linux drives");
+        ui.small("Use Rosorah on both Windows and Linux? Pair each drive or folder as both name it. Projects and backups opened here get their file paths (alerts, automations, media…) changed to match this computer.");
+        let pairs = &mut self.project.preferences.drive_paths;
+        let mut remove = None;
+        for (i, pair) in pairs.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                changed |= ui.add(egui::TextEdit::singleline(&mut pair.windows).hint_text("D:\\").desired_width(90.)).changed();
+                ui.label("↔");
+                changed |= ui.add(egui::TextEdit::singleline(&mut pair.linux).hint_text("/run/media/you/Drive").desired_width(260.)).changed();
+                if ui.small_button("×").on_hover_text("Remove this pair").clicked() {
+                    remove = Some(i);
+                }
+            });
+        }
+        if let Some(i) = remove {
+            pairs.remove(i);
+            changed = true;
+        }
+        let mut now = false;
+        ui.horizontal(|ui| {
+            if ui.button("Add a drive").clicked() {
+                pairs.push(Default::default());
+                changed = true;
+            }
+            now = ui.add_enabled(!pairs.is_empty(), egui::Button::new("Change this project's paths now")).clicked();
+        });
+        if now {
+            self.backup_status = match crate::drive_paths::localize(&mut self.project, cfg!(windows)) {
+                Ok(0) => "Every file path already matches this computer".into(),
+                Ok(moved) => {
+                    changed = true;
+                    format!("Changed {moved} file paths to match this computer's drives")
+                }
+                Err(e) => format!("Couldn't change the paths: {e:#}"),
+            };
+        }
+        changed
     }
     fn backups_settings(&mut self, ui: &mut egui::Ui) -> bool {
         let mut changed = false;
@@ -1717,6 +1767,11 @@ impl Studio {
                     None => {}
                 }
             }
+        });
+        ui.add_space(12.);
+        card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            changed |= self.drive_paths_settings(ui);
         });
         ui.add_space(12.);
         card().show(ui, |ui| {
