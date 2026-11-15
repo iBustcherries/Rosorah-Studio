@@ -154,7 +154,11 @@ pub enum Command {
     Update {
         title: String,
         category: String,
+        /// YouTube only; Twitch and Kick have none.
+        description: String,
     },
+    /// YouTube: the stream keys in Streaming settings (landscape, portrait; empty when off).
+    Keys(String, String),
     /// Rosorah started (true) or stopped (false) streaming: viewers are only checked while live.
     Live(bool),
     /// List the emotes this account can use in chat (Kick needs the channel name).
@@ -177,7 +181,8 @@ pub enum Event {
     Connected(String, String),
     Activity(crate::activity::Item),
     Authorize(String, String),
-    Metadata(String, String),
+    /// Title, category and (YouTube) description.
+    Metadata(String, String, String),
     Categories(Vec<Choice>),
     Broadcasts(Vec<Choice>),
     Chat(ChatMessage),
@@ -200,6 +205,14 @@ pub struct Account {
     pub auth_url: String,
     pub title: String,
     pub category: String,
+    /// YouTube: the selected broadcast's description.
+    pub description: String,
+    /// YouTube: filling in a new broadcast rather than editing the selected one.
+    pub creating: bool,
+    /// YouTube: the stream keys last told to the worker.
+    pub keys_sent: Option<(String, String)>,
+    /// YouTube: the thumbnail last uploaded to the selected broadcast.
+    pub thumbnail_sent: String,
     pub category_query: String,
     pub categories: Vec<Choice>,
     pub broadcasts: Vec<Choice>,
@@ -244,6 +257,10 @@ impl Account {
             auth_url: String::new(),
             title: String::new(),
             category: String::new(),
+            description: String::new(),
+            creating: false,
+            keys_sent: None,
+            thumbnail_sent: String::new(),
             category_query: String::new(),
             categories: vec![],
             broadcasts: vec![],
@@ -364,6 +381,7 @@ impl Account {
         self.status = "Disconnected".into();
         self.operation_busy = false;
         self.ingest = None;
+        self.keys_sent = None;
         self.post_results.clear();
         self.moderation_results.clear();
         self.remembered_status.clear();
@@ -446,7 +464,13 @@ impl Account {
                 Event::PostResult(v) => self.post_results.push(v),
                 Event::Ingest(server, key) => self.ingest = Some((server, key)),
                 Event::OperationDone => self.operation_busy = false,
-                Event::Selected(id) => self.broadcast = id,
+                Event::Selected(id) => {
+                    // A broadcast just made is now the selected one.
+                    if self.operation_busy && !id.is_empty() {
+                        self.creating = false;
+                    }
+                    self.broadcast = id;
+                }
                 Event::Streams(v) => self.streams = v,
                 Event::Activity(item) => self.activity.push(item),
                 Event::Connected(name, id) => {
@@ -466,9 +490,10 @@ impl Account {
                     self.auth_url = url;
                     self.status = s;
                 }
-                Event::Metadata(title, category) => {
+                Event::Metadata(title, category, description) => {
                     self.title = title;
                     self.category = category;
+                    self.description = description;
                 }
                 Event::Categories(v) => self.categories = v,
                 Event::Broadcasts(v) => self.broadcasts = v,

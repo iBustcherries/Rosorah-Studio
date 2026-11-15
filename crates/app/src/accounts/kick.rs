@@ -27,7 +27,7 @@ fn refresh_channel(client: &Client, token: &Token, tx: &mpsc::SyncSender<Event>)
     let name = field(channel, "slug")?;
     let _ = tx.send(Event::Connected(name.into(), id.to_string()));
     let category_id = channel["category"]["id"].as_u64().map(|v| v.to_string()).unwrap_or_default();
-    let _ = tx.send(Event::Metadata(channel["stream_title"].as_str().unwrap_or_default().into(), category_id.clone()));
+    let _ = tx.send(Event::Metadata(channel["stream_title"].as_str().unwrap_or_default().into(), category_id.clone(), String::new()));
     if !category_id.is_empty() {
         let _ = tx.send(Event::Categories(vec![Choice {
             id: category_id,
@@ -218,9 +218,9 @@ pub(super) fn session(client: &Client, config: &ClientConfig, mut token: Token,
                 Ok(choices) => {let _ = tx.send(Event::Categories(choices));}
                 Err(e) => {let _ = tx.send(Event::Status(e.to_string()));}
             },
-            Ok(Command::Update {title, category}) => match update_channel(client, &token, &title, &category) {
+            Ok(Command::Update {title, category, ..}) => match update_channel(client, &token, &title, &category) {
                 Ok(()) => {
-                    let _ = tx.send(Event::Metadata(title.trim().into(), category));
+                    let _ = tx.send(Event::Metadata(title.trim().into(), category, String::new()));
                     let _ = tx.send(Event::Status("Stream title and category updated".into()));
                 }
                 Err(e) => {let _ = tx.send(Event::Status(format!("{e}. If permission is missing, sign out and connect Kick again.")));}

@@ -238,6 +238,110 @@ pub(crate) fn pick_in_background(mode: crate::desktop::Pick, title: &'static str
     });
     rx
 }
+/// YouTube's broadcast settings, like Twitch's and Kick's: pick a broadcast (or a new one) and
+/// edit its title, description, category and thumbnail in one place.
+fn youtube_broadcast(ui: &mut egui::Ui, account: &mut crate::accounts::Account, youtube_public: &mut bool, picker: &mut Option<mpsc::Receiver<Option<PathBuf>>>, preview: Option<&egui::TextureHandle>) {
+    use crate::accounts::Command;
+    // A new broadcast first, then the upcoming and live ones.
+    let creating = account.creating || account.broadcast.is_empty();
+    let current = if creating { "New broadcast".to_owned() } else { account.broadcasts.iter().find(|b| b.id == account.broadcast).map(|b| b.name.clone()).unwrap_or_else(|| "Newly created broadcast".into()) };
+    let mut selected = None;
+    ui.label("Broadcast");
+    egui::ComboBox::from_id_salt("broadcast").width(ui.available_width()).selected_text(current).show_ui(ui, |ui| {
+        if ui.selectable_label(creating, "+ New broadcast").clicked() {
+            account.creating = true;
+        }
+        for b in &account.broadcasts {
+            if ui.selectable_label(!creating && b.id == account.broadcast, &b.name).clicked() {
+                selected = Some(b.id.clone());
+            }
+        }
+    });
+    if let Some(id) = selected {
+        account.creating = false;
+        account.thumbnail_sent.clear();
+        account.send(Command::Select(id));
+    }
+    // The same fields for a new broadcast and the selected one.
+    let (title, description, category) = if creating {
+        (&mut account.draft.title, &mut account.draft.description, &mut account.draft.category)
+    } else {
+        (&mut account.title, &mut account.description, &mut account.category)
+    };
+    ui.label("Title");
+    ui.add(egui::TextEdit::singleline(title).char_limit(100).desired_width(f32::INFINITY));
+    ui.label("Description");
+    ui.add(egui::TextEdit::multiline(description).desired_rows(3).desired_width(f32::INFINITY));
+    egui::ComboBox::from_id_salt("youtube_category").selected_text(account.categories.iter().find(|c| c.id == *category).map(|c| c.name.as_str()).unwrap_or("Category")).show_ui(ui, |ui| {
+        for c in &account.categories {
+            ui.selectable_value(category, c.id.clone(), &c.name);
+        }
+    });
+    ui.label("Thumbnail (JPEG or PNG, up to 2 MiB)");
+    ui.horizontal(|ui| {
+        ui.add(egui::TextEdit::singleline(&mut account.draft.thumbnail).desired_width((ui.available_width() - 90.).max(80.)));
+        if ui.add_enabled(picker.is_none(), egui::Button::new("Choose…")).clicked() {
+            *picker = Some(pick_in_background(crate::desktop::Pick::Open, "Choose YouTube thumbnail"));
+        }
+    });
+    if let Some(texture) = preview {
+        let w = ui.available_width().min(240.);
+        ui.image((texture.id(), egui::vec2(w, w * texture.size()[1] as f32 / texture.size()[0] as f32)));
+    }
+    if creating {
+        let draft = &mut account.draft;
+        let visibility = [("public", "Public · hidden until you go live"), ("unlisted", "Unlisted"), ("private", "Private")];
+        egui::ComboBox::from_label("Visibility").selected_text(visibility.iter().find(|(v, _)| *v == draft.privacy).map_or("Visibility", |(_, l)| *l)).show_ui(ui, |ui| {
+            for (value, label) in visibility {
+                ui.selectable_value(&mut draft.privacy, value.into(), label);
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Audience");
+            for (value, label) in [(false, "Not made for kids"), (true, "Made for kids")] {
+                if ui.radio(draft.audience_set && draft.made_for_kids == value, label).clicked() {
+                    draft.audience_set = true;
+                    draft.made_for_kids = value;
+                }
+            }
+        });
+        ui.checkbox(&mut draft.auto_start, "Go live on YouTube when the encoder starts");
+        ui.label("Schedule (optional) · YYYY-MM-DD HH:MM, your time");
+        ui.text_edit_singleline(&mut draft.schedule);
+        let ready = draft.body();
+        if let Err(e) = &ready && !draft.title.trim().is_empty() {
+            ui.small(e.to_string());
+        }
+        if ui.add_enabled(ready.is_ok(), egui::Button::new("Create broadcast")).clicked() {
+            // A public one stays private until the stream reaches YouTube.
+            *youtube_public = draft.privacy == "public";
+            account.thumbnail_sent = draft.thumbnail.clone();
+            account.send(Command::Create(account.draft.clone()));
+        }
+    } else {
+        ui.checkbox(youtube_public, "Make it public when I go live").on_hover_text("As your stream starts going to YouTube, Rosorah switches the broadcast to public, so its recording stays public too");
+        if ui.add_enabled(!account.title.trim().is_empty(), egui::Button::new("Save changes")).clicked() {
+            account.send(Command::Update { title: account.title.clone(), category: account.category.clone(), description: account.description.clone() });
+            if !account.draft.thumbnail.is_empty() && account.draft.thumbnail != account.thumbnail_sent {
+                account.thumbnail_sent = account.draft.thumbnail.clone();
+                account.send(Command::Thumbnail(account.draft.thumbnail.clone()));
+            }
+        }
+        ui.hyperlink_to("Open on YouTube", format!("https://www.youtube.com/watch?v={}", account.broadcast));
+    }
+    ui.collapsing("Stream keys", |ui| {
+        ui.small("New broadcasts use the YouTube stream keys in Streaming services: the landscape one, and the portrait one when that connection is on. Without a key there, your channel's default key.");
+        egui::ComboBox::from_id_salt("stream_key").selected_text(account.streams.iter().find(|c| c.id == account.draft.stream).map_or("Automatic", |c| c.name.as_str())).show_ui(ui, |ui| {
+            ui.selectable_value(&mut account.draft.stream, String::new(), "Automatic");
+            for c in &account.streams {
+                ui.selectable_value(&mut account.draft.stream, c.id.clone(), &c.name);
+            }
+        });
+        if !creating && ui.add_enabled(!account.draft.stream.is_empty(), egui::Button::new("Link the selected broadcast to this key")).clicked() {
+            account.send(Command::Bind(account.draft.stream.clone()));
+        }
+    });
+}
 fn preview_picture(frame: &rosorah_capture::Frame, w: u32, h: u32) -> Option<egui::ColorImage> {
     let (fw, fh) = (frame.width as usize, frame.height as usize);
     if fw == 0 || fh == 0 || frame.rgba.len() < fw * fh * 4 {
@@ -4943,7 +5047,7 @@ impl Studio {
                     continue;
                 }
                 account.title = self.title_draft.trim().to_owned();
-                account.send(crate::accounts::Command::Update { title: account.title.clone(), category: account.category.clone() });
+                account.send(crate::accounts::Command::Update { title: account.title.clone(), category: account.category.clone(), description: account.description.clone() });
             }
             self.tell("Stream title sent".into());
         }
@@ -5357,40 +5461,13 @@ impl Studio {
                 ui.add_enabled_ui(account.connected && !account.operation_busy,|ui|{
                     ui.small("Connected broadcasts and chat update automatically.");
                     if index==1 {
-                        let mut selected=None;
-                        egui::ComboBox::from_id_salt("broadcast").selected_text(account.broadcasts.iter().find(|b|b.id==account.broadcast).map(|b|b.name.as_str()).unwrap_or(if account.broadcast.is_empty(){"Waiting for your broadcast…"}else{"Newly created broadcast"})).show_ui(ui,|ui|{for b in &account.broadcasts {if ui.selectable_label(b.id==account.broadcast,&b.name).clicked(){selected=Some(b.id.clone());}}});
-                        if let Some(id)=selected{account.send(crate::accounts::Command::Select(id));}
-                        ui.checkbox(&mut youtube_public,"Make it public when I go live").on_hover_text("As your stream starts going to YouTube, Rosorah switches the broadcast to public, so its recording stays public too");
+                        youtube_broadcast(ui,account,&mut youtube_public,&mut self.thumbnail_picker,self.thumbnail_preview.as_ref());
+                        return;
                     }
                     ui.label("Title");ui.text_edit_singleline(&mut account.title);
-                    if index==0 {ui.text_edit_singleline(&mut account.category_query);if ui.button("Find category").clicked(){account.send(crate::accounts::Command::Search(account.category_query.clone()));}}
+                    ui.text_edit_singleline(&mut account.category_query);if ui.button("Find category").clicked(){account.send(crate::accounts::Command::Search(account.category_query.clone()));}
                     egui::ComboBox::from_id_salt("category").selected_text(account.categories.iter().find(|c|c.id==account.category).map(|c|c.name.as_str()).unwrap_or("Category")).show_ui(ui,|ui|{for c in &account.categories{ui.selectable_value(&mut account.category,c.id.clone(),&c.name);}});
-                    if ui.add_enabled(!account.title.trim().is_empty()&&(index==0||!account.broadcast.is_empty()),egui::Button::new("Update title & category")).clicked(){account.send(crate::accounts::Command::Update{title:account.title.clone(),category:account.category.clone()});}
-                    if index==1 {
-                        ui.separator();
-                        egui::ComboBox::from_id_salt("stream_key").selected_text(account.streams.iter().find(|c|c.id==account.draft.stream).map(|c|c.name.as_str()).unwrap_or("Automatic stream key")).show_ui(ui,|ui|{ui.selectable_value(&mut account.draft.stream,String::new(),"Create and link a key automatically");for c in &account.streams{ui.selectable_value(&mut account.draft.stream,c.id.clone(),&c.name);}});
-                        if ui.add_enabled(!account.broadcast.is_empty()&&!account.draft.stream.is_empty(),egui::Button::new("Link selected broadcast to this key")).clicked(){account.send(crate::accounts::Command::Bind(account.draft.stream.clone()));}
-                        ui.small("Use this same stream key in Streaming services. Linking does not start your stream.");
-                        ui.label("Thumbnail (JPEG/PNG, up to 2 MiB)");
-                        ui.text_edit_singleline(&mut account.draft.thumbnail);
-                        if ui.add_enabled(self.thumbnail_picker.is_none(),egui::Button::new("Choose thumbnail…")).clicked(){
-                            self.thumbnail_picker=Some(pick_in_background(crate::desktop::Pick::Open,"Choose YouTube thumbnail"));
-                        }
-                        if let Some(texture)=&self.thumbnail_preview {ui.image((texture.id(),egui::vec2(ui.available_width().min(240.),ui.available_width().min(240.)*texture.size()[1] as f32/texture.size()[0] as f32)));}
-                        if ui.add_enabled(!account.broadcast.is_empty()&&!account.draft.thumbnail.is_empty(),egui::Button::new("Upload thumbnail to selected broadcast")).clicked(){account.send(crate::accounts::Command::Thumbnail(account.draft.thumbnail.clone()));}
-                        ui.collapsing("Create new YouTube broadcast",|ui|{
-                            ui.label("New broadcast title");ui.text_edit_singleline(&mut account.draft.title);
-                            ui.label("Description");ui.add(egui::TextEdit::multiline(&mut account.draft.description).desired_rows(3));
-                            egui::ComboBox::from_id_salt("privacy").selected_text(&account.draft.privacy).show_ui(ui,|ui|{for value in ["unlisted","private","public"]{ui.selectable_value(&mut account.draft.privacy,value.into(),value);}});
-                            ui.label("Schedule · YYYY-MM-DD HH:MM · local time");ui.text_edit_singleline(&mut account.draft.schedule);ui.small("Leave blank to prepare for a stream starting shortly.");
-                            egui::ComboBox::from_id_salt("new_category").selected_text(account.categories.iter().find(|c|c.id==account.draft.category).map(|c|c.name.as_str()).unwrap_or("Gaming")).show_ui(ui,|ui|{for c in &account.categories{ui.selectable_value(&mut account.draft.category,c.id.clone(),&c.name);}});
-                            ui.label("Audience");for (value,label) in [(false,"Not made for kids"),(true,"Made for kids")]{if ui.radio(account.draft.audience_set&&account.draft.made_for_kids==value,label).clicked(){account.draft.audience_set=true;account.draft.made_for_kids=value;}}
-                            ui.checkbox(&mut account.draft.auto_start,"Go live on YouTube when encoder starts");
-                            ui.small("Uses the thumbnail and stream-key choice above. Creating a broadcast does not start Rosorah's encoder.");
-                            if ui.add_enabled(account.draft.body().is_ok(),egui::Button::new("Create YouTube broadcast")).clicked(){account.send(crate::accounts::Command::Create(account.draft.clone()));}
-                        });
-                        if !account.broadcast.is_empty(){ui.hyperlink_to("Open YouTube broadcast",format!("https://www.youtube.com/watch?v={}",account.broadcast));}
-                    }
+                    if ui.add_enabled(!account.title.trim().is_empty(),egui::Button::new("Update title & category")).clicked(){account.send(crate::accounts::Command::Update{title:account.title.clone(),category:account.category.clone(),description:String::new()});}
                 });
                 if account.operation_busy{ui.spinner();ui.label("Applying broadcast changes…");}
             });});
@@ -5404,7 +5481,7 @@ impl Studio {
                 ui.text_edit_singleline(&mut account.category_query);
                 if ui.button("Find category").clicked(){account.send(crate::accounts::Command::Search(account.category_query.clone()));}
                 egui::ComboBox::from_id_salt("kick_category").selected_text(account.categories.iter().find(|c|c.id==account.category).map(|c|c.name.as_str()).unwrap_or("Category")).show_ui(ui,|ui|{for c in &account.categories{ui.selectable_value(&mut account.category,c.id.clone(),&c.name);}});
-                if ui.add_enabled(!account.title.trim().is_empty(),egui::Button::new("Update title & category")).clicked(){account.send(crate::accounts::Command::Update{title:account.title.clone(),category:account.category.clone()});}
+                if ui.add_enabled(!account.title.trim().is_empty(),egui::Button::new("Update title & category")).clicked(){account.send(crate::accounts::Command::Update{title:account.title.clone(),category:account.category.clone(),description:String::new()});}
             });});
         }
         if youtube_public != self.stream_config.youtube_public {
@@ -8068,6 +8145,14 @@ impl eframe::App for Studio {
             if updated {
                 self.save_stream_settings();
             }
+        }
+        // New YouTube broadcasts use the stream keys in Streaming settings.
+        let config = &self.stream_config;
+        let keys = (config.youtube.key.trim().to_owned(), if config.youtube_vertical.enabled { config.youtube_vertical.key.trim().to_owned() } else { String::new() });
+        let youtube = &mut self.accounts[1];
+        if youtube.connected && youtube.keys_sent.as_ref() != Some(&keys) {
+            youtube.send(crate::accounts::Command::Keys(keys.0.clone(), keys.1.clone()));
+            youtube.keys_sent = Some(keys);
         }
         if self.live_stream.is_none() {
             let mut updated = false;

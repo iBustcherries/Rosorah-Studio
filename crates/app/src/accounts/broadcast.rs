@@ -10,6 +10,7 @@ pub struct Draft {
     pub audience_set: bool,
     pub auto_start: bool,
     pub thumbnail: String,
+    /// A stream key (its YouTube id) chosen by hand; empty picks one automatically.
     pub stream: String,
 }
 impl Default for Draft {
@@ -17,12 +18,12 @@ impl Default for Draft {
         Self {
             title: String::new(),
             description: String::new(),
-            privacy: "unlisted".into(),
+            privacy: "public".into(),
             schedule: String::new(),
             category: "20".into(),
             made_for_kids: false,
             audience_set: false,
-            auto_start: false,
+            auto_start: true,
             thumbnail: String::new(),
             stream: String::new(),
         }
@@ -48,11 +49,30 @@ impl Draft {
         );
         let time = scheduled_time(&self.schedule)?;
         Ok(
-            j!({"snippet":{"title":self.title.trim(),"description":self.description,"scheduledStartTime":time},"status":{"privacyStatus":self.privacy,"selfDeclaredMadeForKids":self.made_for_kids},"contentDetails":{"enableAutoStart":self.auto_start,"enableAutoStop":false,"enableDvr":true,"monitorStream":{"enableMonitorStream":false}}}),
+            j!({"snippet":{"title":self.title.trim(),"description":self.description,"scheduledStartTime":time},"status":{"privacyStatus":self.created_privacy(),"selfDeclaredMadeForKids":self.made_for_kids},"contentDetails":{"enableAutoStart":self.auto_start,"enableAutoStop":false,"enableDvr":true,"monitorStream":{"enableMonitorStream":false}}}),
         )
+    }
+    /// A public broadcast is made private until you go live, so it isn't on your channel or
+    /// announced before then; Rosorah makes it public as your stream reaches YouTube.
+    pub fn created_privacy(&self) -> &str {
+        if self.privacy == "public" { "private" } else { &self.privacy }
     }
 }
 // Local wall-clock input is deliberately round-tripped: reject normalized invalid dates/DST gaps.
+/// The title of the one stream key Rosorah makes, when a channel has no key to use.
+const REUSABLE_STREAM: &str = "Rosorah";
+/// The stream with this key (its stream name), if it's one of the channel's.
+pub(super) fn stream_with_key(streams: &[Value], key: &str) -> Option<String> {
+    let key = key.trim();
+    streams.iter().find(|s| !key.is_empty() && s["cdn"]["ingestionInfo"]["streamName"].as_str() == Some(key)).and_then(|s| s["id"].as_str()).map(Into::into)
+}
+/// The stream a new landscape broadcast goes out on: the key in Streaming settings, else YouTube's
+/// default key, else Rosorah's own reusable one. None means there's none yet (one is made).
+fn landscape_stream(streams: &[Value], key: &str) -> Option<String> {
+    stream_with_key(streams, key)
+        .or_else(|| streams.iter().find(|s| s["snippet"]["isDefaultStream"].as_bool() == Some(true)).and_then(|s| s["id"].as_str()).map(Into::into))
+        .or_else(|| streams.iter().find(|s| s["snippet"]["title"].as_str() == Some(REUSABLE_STREAM)).and_then(|s| s["id"].as_str()).map(Into::into))
+}
 fn scheduled_time(input: &str) -> Result<String> {
     let local = if input.trim().is_empty() {
         gst::glib::DateTime::from_unix_local((now()/1000+120) as i64)?
@@ -128,6 +148,60 @@ impl Session {
         )?;
         Ok(())
     }
+    /// Links a new broadcast to its stream key, then sets its category and thumbnail.
+    fn finish_broadcast(&self, id: &str, stream: &str, draft: &Draft, client: &Client, token: &Token) -> Result<()> {
+        self.bind_broadcast(id, stream, client, token)?;
+        if !draft.category.is_empty() {
+            let v = json(
+                self.yt(client, token, reqwest::Method::GET, "videos")
+                    .query(&[("part", "snippet"), ("id", id)]),
+            )?;
+            let body = updated_video(&v["items"][0], &draft.title, &draft.category, None)?;
+            json(
+                self.yt(client, token, reqwest::Method::PUT, "videos")
+                    .query(&[("part", "snippet")])
+                    .json(&body),
+            )?;
+        }
+        if !draft.thumbnail.is_empty() {
+            self.upload_thumbnail(id, &draft.thumbnail, client, token)?;
+        }
+        Ok(())
+    }
+    /// The upcoming or live broadcast on the portrait stream key that goes with the selected one:
+    /// the one with the same title, else any. Empty when there's no portrait key or broadcast.
+    pub(super) fn portrait_pair(&self, title: &str, client: &Client, token: &Token) -> Result<String> {
+        if self.portrait_stream.is_empty() {
+            return Ok(String::new());
+        }
+        let stream = &self.portrait_stream;
+        let v = json(
+            self.yt(client, token, reqwest::Method::GET, "liveBroadcasts")
+                .query(&[("part", "snippet,status,contentDetails"), ("mine", "true"), ("broadcastType", "all"), ("maxResults", "50")]),
+        )?;
+        let on_stream: Vec<&Value> = v["items"].as_array().into_iter().flatten()
+            .filter(|b| b["contentDetails"]["boundStreamId"].as_str() == Some(stream.as_str()))
+            .filter(|b| b["id"].as_str().is_some_and(|id| id != self.broadcast))
+            .filter(|b| !matches!(b["status"]["lifeCycleStatus"].as_str(), Some("complete" | "revoked")))
+            .collect();
+        let pick = on_stream.iter().find(|b| b["snippet"]["title"].as_str() == Some(title)).or(on_stream.first());
+        Ok(pick.and_then(|b| b["id"].as_str()).unwrap_or_default().into())
+    }
+    /// This channel's stream keys.
+    pub(super) fn streams(&self, client: &Client, token: &Token) -> Result<Vec<Value>> {
+        let v = json(
+            self.yt(client, token, reqwest::Method::GET, "liveStreams")
+                .query(&[("part", "id,snippet,cdn"), ("mine", "true"), ("maxResults", "50")]),
+        )?;
+        Ok(v["items"].as_array().cloned().unwrap_or_default())
+    }
+    /// Rosorah's own reusable stream key, made the first time it's needed and used from then on.
+    fn reusable_stream(&self, client: &Client, token: &Token) -> Result<String> {
+        let value = json(self.yt(client, token, reqwest::Method::POST, "liveStreams")
+            .query(&[("part", "snippet,cdn,contentDetails")])
+            .json(&j!({"snippet":{"title":REUSABLE_STREAM},"cdn":{"ingestionType":"rtmp","resolution":"variable","frameRate":"variable"},"contentDetails":{"isReusable":true}})))?;
+        Ok(field(&value, "id")?.to_string())
+    }
     pub(super) fn create_broadcast(
         &mut self,
         draft: &Draft,
@@ -147,33 +221,37 @@ impl Session {
         )?;
         let id = field(&v, "id")?.to_string();
         self.broadcast = id.clone();
+        self.pair.clear();
         let _ = tx.try_send(Event::Selected(id.clone()));
-        let _ = tx.try_send(Event::Metadata(draft.title.clone(), draft.category.clone()));
+        let _ = tx.try_send(Event::Metadata(draft.title.clone(), draft.category.clone(), draft.description.clone()));
         // Keep the created ID even if a follow-up action fails; never automatically create a duplicate.
+        let mut portrait_note = String::new();
         let result = (|| -> Result<()> {
+            let streams = self.streams(client, token)?;
             let stream = if draft.stream.is_empty() {
-                let value = json(self.yt(client, token, reqwest::Method::POST, "liveStreams")
-                    .query(&[("part", "snippet,cdn,contentDetails")])
-                    .json(&j!({"snippet":{"title":format!("Rosorah · {}",draft.title)},"cdn":{"ingestionType":"rtmp","resolution":"variable","frameRate":"variable"},"contentDetails":{"isReusable":true}})))?;
-                field(&value, "id")?.to_string()
+                match landscape_stream(&streams, &self.keys.0) {
+                    Some(stream) => stream,
+                    None => self.reusable_stream(client, token)?,
+                }
             } else {
                 draft.stream.clone()
             };
-            self.bind_broadcast(&id, &stream, client, token)?;
-            if !draft.category.is_empty() {
-                let v = json(
-                    self.yt(client, token, reqwest::Method::GET, "videos")
-                        .query(&[("part", "snippet"), ("id", id.as_str())]),
-                )?;
-                let body = updated_video(&v["items"][0], &draft.title, &draft.category)?;
-                json(
-                    self.yt(client, token, reqwest::Method::PUT, "videos")
-                        .query(&[("part", "snippet")])
-                        .json(&body),
-                )?;
-            }
-            if !draft.thumbnail.is_empty() {
-                self.upload_thumbnail(&id, &draft.thumbnail, client, token)?;
+            self.finish_broadcast(&id, &stream, draft, client, token)?;
+            // The portrait connection gets a broadcast of its own with the same details.
+            if !self.keys.1.is_empty() {
+                match stream_with_key(&streams, &self.keys.1) {
+                    Some(stream) => {
+                        self.portrait_stream = stream.clone();
+                        let v = json(
+                            self.yt(client, token, reqwest::Method::POST, "liveBroadcasts")
+                                .query(&[("part", "snippet,status,contentDetails")])
+                                .json(&body),
+                        )?;
+                        self.pair = field(&v, "id")?.to_string();
+                        self.finish_broadcast(&self.pair.clone(), &stream, draft, client, token)?;
+                    }
+                    None => portrait_note = " The portrait stream key isn't one of this channel's keys, so it has no broadcast.".into(),
+                }
             }
             Ok(())
         })();
@@ -184,7 +262,8 @@ impl Session {
         }
         self.next_discovery = Instant::now() + Duration::from_secs(120);
         let detail = match result {
-            Ok(()) => "Created and linked. Chat follows this broadcast and its stream key is supplied automatically.".into(),
+            Ok(()) if draft.privacy == "public" => format!("Created. It stays private until your stream reaches YouTube, then goes public.{portrait_note}"),
+            Ok(()) => format!("Created and linked to your stream key.{portrait_note}"),
             Err(e) => format!(
                 "Created broadcast {id}, but a follow-up failed: {e}. Use the existing broadcast; do not create it again."
             ),
@@ -205,8 +284,11 @@ mod tests {
         assert!(d.body().is_err());
         d.audience_set = true;
         let b = d.body().unwrap();
-        assert_eq!(b["contentDetails"]["enableAutoStart"], false);
-        assert_eq!(b["status"]["privacyStatus"], "unlisted");
+        // It goes live with the encoder, and a public broadcast stays private until then.
+        assert_eq!(b["contentDetails"]["enableAutoStart"], true);
+        assert_eq!(b["status"]["privacyStatus"], "private");
+        d.privacy = "unlisted".into();
+        assert_eq!(d.body().unwrap()["status"]["privacyStatus"], "unlisted");
         d.schedule = "2099-02-31 13:00".into();
         assert!(d.body().is_err());
     }
@@ -217,6 +299,17 @@ mod tests {
             assert!(scheduled_time(bad).is_err(), "accepted {bad}");
         }
         assert!(scheduled_time("2099-02-28 13:00").unwrap().ends_with('Z'));
+    }
+    #[test]
+    fn new_broadcasts_reuse_a_stream_key() {
+        let key = |id: &str, name: &str, title: &str, default: bool| j!({"id":id,"snippet":{"title":title,"isDefaultStream":default},"cdn":{"ingestionInfo":{"streamName":name}}});
+        let streams = [key("a", "aaaa", "Old", false), key("d", "dddd", "Default stream key", true), key("r", "rrrr", REUSABLE_STREAM, false)];
+        assert_eq!(landscape_stream(&streams, "aaaa").as_deref(), Some("a"));
+        assert_eq!(landscape_stream(&streams, " ").as_deref(), Some("d"));
+        assert_eq!(landscape_stream(&streams[..1], "zzzz"), None);
+        assert_eq!(landscape_stream(&[streams[0].clone(), streams[2].clone()], "").as_deref(), Some("r"));
+        assert_eq!(stream_with_key(&streams, "dddd").as_deref(), Some("d"));
+        assert_eq!(stream_with_key(&streams, ""), None);
     }
     #[test]
     fn thumbnail_checks_content_not_extension() {

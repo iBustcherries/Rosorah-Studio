@@ -3,6 +3,7 @@ mod broadcast;
 use super::*;
 pub use broadcast::Draft;
 pub(super) use broadcast::thumbnail_bytes;
+use broadcast::stream_with_key;
 const YT: &str = "https://www.googleapis.com/youtube/v3/";
 const TW: &str = "https://api.twitch.tv/helix/";
 
@@ -189,6 +190,12 @@ pub(super) struct Session {
     viewers: ViewerCheck,
     /// Making the live broadcast public: since when it's been wanted, and when to try next.
     public: Option<(Instant, Instant)>,
+    /// YouTube: the stream keys in Streaming settings (landscape, portrait), so new broadcasts use them.
+    keys: (String, String),
+    /// YouTube: the portrait broadcast that goes with the selected one, if there is one.
+    pair: String,
+    /// YouTube: the portrait stream key's id; broadcasts on it go along with a landscape one.
+    portrait_stream: String,
 }
 impl Session {
     pub fn new(
@@ -232,6 +239,9 @@ impl Session {
             subscribers_initial: true,
             viewers: ViewerCheck::default(),
             public: None,
+            keys: Default::default(),
+            pair: String::new(),
+            portrait_stream: String::new(),
         };
         let _ = tx.send(Event::Connected(s.name.clone(), s.id.clone()));
         if let Err(e) = s.command(Command::Refresh, client, config, token, tx) {
@@ -404,20 +414,22 @@ impl Session {
             return;
         }
         self.public = None;
-        let text = match self.make_public(client, token) {
+        let text = match self.make_public(&self.broadcast, client, token).and_then(|changed| {
+            Ok(if self.pair.is_empty() { changed } else { self.make_public(&self.pair, client, token)? || changed })
+        }) {
             Ok(true) => "Your YouTube stream is now public.".to_owned(),
             Ok(false) => return,
             Err(e) => format!("Couldn't make your YouTube stream public: {e}"),
         };
         let _ = tx.send(Event::Notice(text));
     }
-    /// Sets the selected broadcast to public; false when it already was.
-    fn make_public(&self, client: &Client, token: &Token) -> Result<bool> {
-        let v = json(self.yt(client, token, reqwest::Method::GET, "liveBroadcasts").query(&[("part", "status"), ("id", self.broadcast.as_str())]))?;
+    /// Sets a broadcast to public; false when it already was.
+    fn make_public(&self, id: &str, client: &Client, token: &Token) -> Result<bool> {
+        let v = json(self.yt(client, token, reqwest::Method::GET, "liveBroadcasts").query(&[("part", "status"), ("id", id)]))?;
         let status = &v["items"][0]["status"];
         ensure!(status.is_object(), "the broadcast wasn't found");
         let Some(changed) = public_status(status) else { return Ok(false) };
-        json(self.yt(client, token, reqwest::Method::PUT, "liveBroadcasts").query(&[("part", "status")]).json(&j!({"id": self.broadcast, "status": changed})))?;
+        json(self.yt(client, token, reqwest::Method::PUT, "liveBroadcasts").query(&[("part", "status")]).json(&j!({"id": id, "status": changed})))?;
         Ok(true)
     }
     /// Asks how many people are watching, when it's time to (see ViewerCheck).
@@ -526,6 +538,12 @@ impl Session {
         token: &Token,
         tx: &mpsc::SyncSender<Event>,
     ) -> Result<()> {
+        // A portrait broadcast goes along with its landscape one; it isn't listed or chosen on its own.
+        let mut v = v.clone();
+        if !self.portrait_stream.is_empty() && let Some(items) = v["items"].as_array_mut() {
+            items.retain(|b| b["contentDetails"]["boundStreamId"].as_str() != Some(self.portrait_stream.as_str()));
+        }
+        let v = &v;
         let choices = v["items"]
             .as_array()
             .into_iter()
@@ -669,8 +687,14 @@ impl Session {
             Command::Create(draft) => self.create_broadcast(&draft, client, token, tx)?,
             Command::Thumbnail(path) => {
                 ensure!(!self.broadcast.is_empty(), "Select a broadcast first");
-                self.upload_thumbnail(&self.broadcast, &path, client, token)?;
+                for id in [&self.broadcast, &self.pair].into_iter().filter(|id| !id.is_empty()) {
+                    self.upload_thumbnail(id, &path, client, token)?;
+                }
                 let _ = tx.try_send(Event::Status("Thumbnail uploaded".into()));
+            }
+            Command::Keys(landscape, portrait) => {
+                self.portrait_stream = if portrait.is_empty() { String::new() } else { stream_with_key(&self.streams(client, token)?, &portrait).unwrap_or_default() };
+                self.keys = (landscape, portrait);
             }
             Command::Bind(id) => {
                 ensure!(
@@ -694,6 +718,7 @@ impl Session {
                     let _ = tx.send(Event::Metadata(
                         field(item, "title").unwrap_or("").into(),
                         item["game_id"].as_str().unwrap_or("").into(),
+                        String::new(),
                     ));
                     let _ = tx.send(Event::Categories(vec![Choice {
                         id: item["game_id"].as_str().unwrap_or("").into(),
@@ -771,7 +796,7 @@ impl Session {
                     .collect();
                 let _ = tx.send(Event::Categories(choices));
             }
-            Command::Update { title, category } => {
+            Command::Update { title, category, description } => {
                 ensure!(
                     !title.trim().is_empty()
                         && title.chars().count()
@@ -794,16 +819,20 @@ impl Session {
                         "Choose a YouTube broadcast first"
                     );
                     ensure!(!category.is_empty(), "Choose a YouTube category");
-                    let v = json(
-                        self.yt(client, token, M::GET, "videos")
-                            .query(&[("part", "snippet"), ("id", self.broadcast.as_str())]),
-                    )?;
-                    let body = updated_video(&v["items"][0], &title, &category)?;
-                    json(
-                        self.yt(client, token, M::PUT, "videos")
-                            .query(&[("part", "snippet")])
-                            .json(&body),
-                    )?;
+                    ensure!(description.chars().count() <= 5000, "Description exceeds 5,000 characters");
+                    // The portrait broadcast gets the same title, category and description.
+                    for id in [&self.broadcast, &self.pair].into_iter().filter(|id| !id.is_empty()) {
+                        let v = json(
+                            self.yt(client, token, M::GET, "videos")
+                                .query(&[("part", "snippet"), ("id", id.as_str())]),
+                        )?;
+                        let body = updated_video(&v["items"][0], &title, &category, Some(&description))?;
+                        json(
+                            self.yt(client, token, M::PUT, "videos")
+                                .query(&[("part", "snippet")])
+                                .json(&body),
+                        )?;
+                    }
                 }
                 let _ = tx.send(Event::Status("Stream title and category updated".into()));
             }
@@ -876,7 +905,9 @@ impl Session {
         let _ = tx.send(Event::Metadata(
             snippet["title"].as_str().unwrap_or("").into(),
             snippet["categoryId"].as_str().unwrap_or("").into(),
+            snippet["description"].as_str().unwrap_or("").into(),
         ));
+        self.pair = self.portrait_pair(snippet["title"].as_str().unwrap_or(""), client, token).unwrap_or_default();
         let _ = tx.send(Event::Status(
             if !keyed {
                 // Without a linked key there is nothing to stream to; say so rather than look done.
@@ -898,7 +929,8 @@ fn discovery_retry(error: &str, failures: u32) -> u64 {
         (30_u64 << failures.min(5)).min(900)
     }
 }
-pub(super) fn updated_video(item: &Value, title: &str, category: &str) -> Result<Value> {
+/// A video's snippet with a new title and category (and description, when given), keeping the rest.
+pub(super) fn updated_video(item: &Value, title: &str, category: &str, description: Option<&str>) -> Result<Value> {
     let id = field(item, "id")?;
     let old = item["snippet"]
         .as_object()
@@ -916,6 +948,9 @@ pub(super) fn updated_video(item: &Value, title: &str, category: &str) -> Result
     }
     snippet.insert("title".into(), j!(title));
     snippet.insert("categoryId".into(), j!(category));
+    if let Some(description) = description {
+        snippet.insert("description".into(), j!(description));
+    }
     Ok(j!({"id":id,"snippet":snippet}))
 }
 #[cfg(test)]
@@ -924,8 +959,9 @@ mod tests {
     #[test]
     fn title_update_preserves_existing_editable_snippet() {
         let item = j!({"id":"video","snippet":{"title":"old","categoryId":"1","description":"keep","tags":["a"],"defaultLanguage":"en","thumbnails":{"default":{}},"channelId":"owner"}});
-        let updated = updated_video(&item, "new", "20").unwrap();
+        let updated = updated_video(&item, "new", "20", None).unwrap();
         assert_eq!(updated["snippet"]["description"], "keep");
+        assert_eq!(updated_video(&item, "new", "20", Some("changed")).unwrap()["snippet"]["description"], "changed");
         assert_eq!(updated["snippet"]["tags"], j!(["a"]));
         assert_eq!(updated["snippet"]["title"], "new");
         assert!(updated["snippet"].get("channelId").is_none());
