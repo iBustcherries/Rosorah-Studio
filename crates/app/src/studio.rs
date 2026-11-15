@@ -242,7 +242,7 @@ pub(crate) fn pick_in_background(mode: crate::desktop::Pick, title: &'static str
 const YOUTUBE_FIELD: f32 = 320.;
 /// YouTube's broadcast settings, like Twitch's and Kick's: pick a broadcast (or a new one) and
 /// edit its title, description, category and thumbnail in one place.
-fn youtube_broadcast(ui: &mut egui::Ui, account: &mut crate::accounts::Account, youtube_public: &mut bool, picker: &mut Option<mpsc::Receiver<Option<PathBuf>>>, preview: Option<&egui::TextureHandle>) {
+fn youtube_broadcast(ui: &mut egui::Ui, account: &mut crate::accounts::Account, youtube_public: &mut bool, saved: &mut Option<crate::accounts::Draft>, picker: &mut Option<mpsc::Receiver<Option<PathBuf>>>, preview: Option<&egui::TextureHandle>) {
     use crate::accounts::Command;
     // A new broadcast first, then the upcoming and live ones.
     let creating = account.creating || account.broadcast.is_empty();
@@ -312,7 +312,11 @@ fn youtube_broadcast(ui: &mut egui::Ui, account: &mut crate::accounts::Account, 
         if let Err(e) = &ready && !draft.title.trim().is_empty() {
             ui.small(e.to_string());
         }
-        ui.small("Nothing goes to YouTube yet. When you press Start streaming, Rosorah makes this broadcast privately, starts your stream, and makes it public as it goes live.");
+        let unsaved = saved.as_ref() != Some(&*draft);
+        if ui.add_enabled(unsaved && !draft.title.trim().is_empty(), egui::Button::new(if unsaved { "Save" } else { "Saved ✓" })).on_hover_text("Keeps these details, also after Rosorah restarts").clicked() {
+            *saved = Some(draft.clone());
+        }
+        ui.small("Saving keeps it in Rosorah; nothing goes to YouTube yet. When you press Start streaming, Rosorah makes this broadcast privately, starts your stream, and makes it public as it goes live.");
         // Scheduling ahead puts it on YouTube now, as an upcoming stream.
         let mut schedule = false;
         ui.collapsing("Schedule it for later instead", |ui| {
@@ -1117,6 +1121,9 @@ impl Studio {
         ];
         accounts[0].restore(account_config.twitch.clone());
         accounts[1].restore(account_config.youtube.clone());
+        if let Some(draft) = &stream_config.youtube_draft {
+            accounts[1].draft = draft.clone();
+        }
         let mut kick_account = crate::accounts::Account::new(Platform::Kick);
         kick_account.restore(account_config.kick.clone());
         let mut bots = [crate::accounts::Account::new_bot(Platform::Twitch), crate::accounts::Account::new_bot(Platform::Kick)];
@@ -5543,6 +5550,7 @@ impl Studio {
 
     fn stream_details(&mut self, ui: &mut egui::Ui) {
         let mut youtube_public = self.stream_config.youtube_public;
+        let mut youtube_draft = self.stream_config.youtube_draft.clone();
         ui.strong("Broadcast information");
         if ui.button("Connections").clicked() {
             self.page = Page::Settings;
@@ -5559,7 +5567,7 @@ impl Studio {
                 ui.add_enabled_ui(account.connected && !account.operation_busy,|ui|{
                     ui.small("Connected broadcasts and chat update automatically.");
                     if index==1 {
-                        youtube_broadcast(ui,account,&mut youtube_public,&mut self.thumbnail_picker,self.thumbnail_preview.as_ref());
+                        youtube_broadcast(ui,account,&mut youtube_public,&mut youtube_draft,&mut self.thumbnail_picker,self.thumbnail_preview.as_ref());
                         return;
                     }
                     ui.label("Title");ui.text_edit_singleline(&mut account.title);
@@ -5582,8 +5590,9 @@ impl Studio {
                 if ui.add_enabled(!account.title.trim().is_empty(),egui::Button::new("Update title & category")).clicked(){account.send(crate::accounts::Command::Update{title:account.title.clone(),category:account.category.clone(),description:String::new()});}
             });});
         }
-        if youtube_public != self.stream_config.youtube_public {
+        if youtube_public != self.stream_config.youtube_public || youtube_draft != self.stream_config.youtube_draft {
             self.stream_config.youtube_public = youtube_public;
+            self.stream_config.youtube_draft = youtube_draft;
             self.save_stream_settings();
         }
     }

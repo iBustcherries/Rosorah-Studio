@@ -93,6 +93,8 @@ pub struct Config {
     pub invite_browser: String,
     /// Make the YouTube broadcast public as the stream starts going to YouTube.
     pub youtube_public: bool,
+    /// The new YouTube broadcast saved under Broadcast information, made when you go live.
+    pub youtube_draft: Option<crate::accounts::Draft>,
     /// "I'm live" posts to Discord and Bluesky; its two secrets live in the keyring.
     pub announce: crate::announce::Settings,
     /// Remote control (Stream Deck, phone apps…); the password lives in the keyring.
@@ -138,6 +140,7 @@ impl Default for Config {
             costream_invites: true,
             invite_browser: String::new(),
             youtube_public: false,
+            youtube_draft: None,
             announce: Default::default(),
             remote: Default::default(),
             remote_password: String::new(),

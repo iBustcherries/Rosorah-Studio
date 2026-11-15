@@ -1,5 +1,6 @@
 use super::*;
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Draft {
     pub title: String,
     pub description: String,
