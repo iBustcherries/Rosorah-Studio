@@ -308,13 +308,19 @@ fn youtube_broadcast(ui: &mut egui::Ui, account: &mut crate::accounts::Account, 
             }
         });
         ui.checkbox(&mut draft.auto_start, "Go live on YouTube when the encoder starts");
-        ui.label("Schedule (optional) · YYYY-MM-DD HH:MM, your time");
-        ui.text_edit_singleline(&mut draft.schedule);
         let ready = draft.body();
         if let Err(e) = &ready && !draft.title.trim().is_empty() {
             ui.small(e.to_string());
         }
-        if ui.add_enabled(ready.is_ok(), egui::Button::new("Create broadcast")).clicked() {
+        ui.small("Nothing goes to YouTube yet. When you press Start streaming, Rosorah makes this broadcast privately, starts your stream, and makes it public as it goes live.");
+        // Scheduling ahead puts it on YouTube now, as an upcoming stream.
+        let mut schedule = false;
+        ui.collapsing("Schedule it for later instead", |ui| {
+            ui.label("YYYY-MM-DD HH:MM, your time");
+            ui.add(egui::TextEdit::singleline(&mut draft.schedule).desired_width(YOUTUBE_FIELD));
+            schedule = ui.add_enabled(ready.is_ok() && !draft.schedule.trim().is_empty(), egui::Button::new("Schedule it on YouTube now")).clicked();
+        });
+        if schedule {
             // A public one stays private until the stream reaches YouTube.
             *youtube_public = draft.privacy == "public";
             account.thumbnail_sent = draft.thumbnail.clone();
@@ -792,6 +798,8 @@ pub struct Studio {
     announced: bool,
     /// This stream's YouTube broadcast has been made public (or didn't need to be).
     made_public: bool,
+    /// Go live was pressed and YouTube is getting the broadcast ready (since then).
+    youtube_ready: Option<Instant>,
     /// Announcements switched off in the Go live checklist, for this stream only ([Discord, Bluesky]).
     announce_skip: [bool; 4],
     updates: crate::updates::Updates,
@@ -1286,6 +1294,7 @@ impl Studio {
             announce_thumb: None,
             announced: false,
             made_public: false,
+            youtube_ready: None,
             announce_skip: [false; 4],
             updates: Default::default(),
             // `--page update` (with --screenshot) shows the update window, checking as an old version.
@@ -4662,7 +4671,39 @@ impl Studio {
             note(ui, "Each destination reconnects independently. Sending indicates encoder delivery, not confirmation that viewers can watch. Check the platform dashboard for stream visibility.");
         });
     }
+    /// Starts streaming, once YouTube is ready: a new broadcast is made first (nothing is on
+    /// YouTube before then) and the selected one is made the one that goes live on its key.
     fn start_streaming(&mut self) {
+        if self.youtube_ready.is_some() || self.live_stream.is_some() {
+            return;
+        }
+        let config = &self.stream_config;
+        let youtube = &mut self.accounts[1];
+        if youtube.connected && (config.youtube.enabled || config.youtube_vertical.enabled) {
+            let creating = youtube.creating || youtube.broadcast.is_empty();
+            // With no broadcast and nothing filled in, YouTube's own default broadcast is used.
+            if !creating || !youtube.draft.title.trim().is_empty() {
+                let create = creating.then(|| crate::accounts::Draft { schedule: String::new(), ..youtube.draft.clone() });
+                if let Some(draft) = &create {
+                    if let Err(e) = draft.body() {
+                        self.stream_error = format!("YouTube broadcast: {e}");
+                        return;
+                    }
+                    // A public one stays private until the stream reaches YouTube.
+                    self.stream_config.youtube_public = draft.privacy == "public";
+                    youtube.thumbnail_sent = draft.thumbnail.clone();
+                }
+                youtube.ready = None;
+                youtube.send(crate::accounts::Command::GoLive { create, title: youtube.title.clone(), category: youtube.category.clone(), description: youtube.description.clone() });
+                self.youtube_ready = Some(Instant::now());
+                self.stream_error.clear();
+                self.message = if creating { "Creating your YouTube broadcast…" } else { "Getting your YouTube broadcast ready…" }.into();
+                return;
+            }
+        }
+        self.launch_stream();
+    }
+    fn launch_stream(&mut self) {
         if self.accounts[1].connected {
             self.accounts[1].send(crate::accounts::Command::Discover);
         }
@@ -8230,6 +8271,26 @@ impl eframe::App for Studio {
             }
             if updated {
                 self.save_stream_settings();
+            }
+        }
+        // Streaming starts once YouTube has its broadcast ready (see start_streaming).
+        if let Some(since) = self.youtube_ready {
+            match self.accounts[1].ready.take() {
+                Some(Ok(())) => {
+                    self.youtube_ready = None;
+                    self.launch_stream();
+                }
+                Some(Err(e)) => {
+                    self.youtube_ready = None;
+                    self.message.clear();
+                    self.stream_error = format!("Didn't start: YouTube broadcast: {e}");
+                }
+                None if since.elapsed() > Duration::from_secs(45) || !self.accounts[1].connected => {
+                    self.youtube_ready = None;
+                    self.message.clear();
+                    self.stream_error = "Didn't start: YouTube didn't get the broadcast ready in time. Press Go live to try again.".into();
+                }
+                None => ctx.request_repaint_after(Duration::from_millis(200)),
             }
         }
 

@@ -685,6 +685,14 @@ impl Session {
                 let _ = tx.try_send(Event::Status("Reconnecting Twitch activity…".into()));
             }
             Command::Create(draft) => self.create_broadcast(&draft, client, token, tx)?,
+            Command::GoLive { create, title, category, description } => {
+                let result = match create {
+                    Some(draft) => self.create_broadcast(&draft, client, token, tx),
+                    None => self.command(Command::Update { title, category, description }, client, config, token, tx),
+                }
+                .and_then(|()| self.claim_stream_keys(client, token, tx));
+                let _ = tx.send(Event::Ready(result.map_err(|e| e.to_string())));
+            }
             Command::Thumbnail(path) => {
                 ensure!(!self.broadcast.is_empty(), "Select a broadcast first");
                 for id in [&self.broadcast, &self.pair].into_iter().filter(|id| !id.is_empty()) {

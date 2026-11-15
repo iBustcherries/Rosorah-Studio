@@ -165,6 +165,10 @@ pub enum Command {
     Emotes(String),
     /// YouTube: make the broadcast you're live on public, once it's found.
     MakePublic,
+    /// YouTube, just before Rosorah starts streaming: create the new broadcast (when there is one),
+    /// or save these details to the selected one, then make it the only upcoming broadcast on its
+    /// stream key so it's the one that goes live. Answered with Ready.
+    GoLive { create: Option<Draft>, title: String, category: String, description: String },
 }
 pub enum Event {
     Moderated(String),
@@ -176,6 +180,8 @@ pub enum Event {
     PostResult(Value),
     Ingest(String, String),
     OperationDone,
+    /// The answer to GoLive: the stream can start, or why it shouldn't.
+    Ready(std::result::Result<(), String>),
     Selected(String),
     Streams(Vec<Choice>),
     Connected(String, String),
@@ -213,6 +219,8 @@ pub struct Account {
     pub keys_sent: Option<(String, String)>,
     /// YouTube: the thumbnail last uploaded to the selected broadcast.
     pub thumbnail_sent: String,
+    /// YouTube: the answer to GoLive, until Studio takes it.
+    pub ready: Option<std::result::Result<(), String>>,
     pub category_query: String,
     pub categories: Vec<Choice>,
     pub broadcasts: Vec<Choice>,
@@ -261,6 +269,7 @@ impl Account {
             creating: false,
             keys_sent: None,
             thumbnail_sent: String::new(),
+            ready: None,
             category_query: String::new(),
             categories: vec![],
             broadcasts: vec![],
@@ -464,6 +473,13 @@ impl Account {
                 Event::PostResult(v) => self.post_results.push(v),
                 Event::Ingest(server, key) => self.ingest = Some((server, key)),
                 Event::OperationDone => self.operation_busy = false,
+                Event::Ready(result) => {
+                    // The new broadcast exists now, so the fields edit it from here on.
+                    if result.is_ok() && !self.broadcast.is_empty() {
+                        self.creating = false;
+                    }
+                    self.ready = Some(result);
+                }
                 Event::Selected(id) => {
                     // A broadcast just made is now the selected one.
                     if self.operation_busy && !id.is_empty() {

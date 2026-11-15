@@ -264,13 +264,47 @@ impl Session {
         let detail = match result {
             Ok(()) if draft.privacy == "public" => format!("Created. It stays private until your stream reaches YouTube, then goes public.{portrait_note}"),
             Ok(()) => format!("Created and linked to your stream key.{portrait_note}"),
-            Err(e) => format!(
+            Err(e) => anyhow::bail!(
                 "Created broadcast {id}, but a follow-up failed: {e}. Use the existing broadcast; do not create it again."
             ),
         };
         let _ = tx.try_send(Event::Status(detail));
         Ok(())
     }
+    /// Several broadcasts can wait on one stream key, and YouTube picks which goes live. Going
+    /// live, the other upcoming ones are unlinked from the selected broadcast's keys, so it's this one.
+    pub(super) fn claim_stream_keys(&self, client: &Client, token: &Token, tx: &mpsc::SyncSender<Event>) -> Result<()> {
+        ensure!(!self.broadcast.is_empty(), "Choose a YouTube broadcast first");
+        let v = json(
+            self.yt(client, token, reqwest::Method::GET, "liveBroadcasts")
+                .query(&[("part", "id,snippet,status,contentDetails"), ("mine", "true"), ("broadcastType", "event"), ("maxResults", "50")]),
+        )?;
+        let items = v["items"].as_array().cloned().unwrap_or_default();
+        let ours = [&self.broadcast, &self.pair];
+        let mut unlinked = vec![];
+        for id in competing(&items, &ours) {
+            json(self.yt(client, token, reqwest::Method::POST, "liveBroadcasts/bind").query(&[("id", id.as_str()), ("part", "id,contentDetails")]))?;
+            unlinked.push(items.iter().find(|b| b["id"].as_str() == Some(id.as_str())).and_then(|b| b["snippet"]["title"].as_str()).unwrap_or("").to_owned());
+        }
+        if !unlinked.is_empty() {
+            let _ = tx.send(Event::Notice(format!(
+                "Unlinked {} other upcoming YouTube broadcast{} from your stream key so yours goes live: {}. They're still in YouTube Studio.",
+                unlinked.len(), if unlinked.len() == 1 { "" } else { "s" }, unlinked.join(", ")
+            )));
+        }
+        Ok(())
+    }
+}
+/// The upcoming broadcasts sharing a stream key with ours (not live, not ours), by id.
+fn competing(items: &[Value], ours: &[&String]) -> Vec<String> {
+    let mine = |b: &&Value| b["id"].as_str().is_some_and(|id| ours.iter().any(|o| !o.is_empty() && o.as_str() == id));
+    let keys: Vec<&str> = items.iter().filter(mine).filter_map(|b| b["contentDetails"]["boundStreamId"].as_str()).filter(|s| !s.is_empty()).collect();
+    items.iter()
+        .filter(|b| !mine(b))
+        .filter(|b| matches!(b["status"]["lifeCycleStatus"].as_str(), Some("created" | "ready")))
+        .filter(|b| b["contentDetails"]["boundStreamId"].as_str().is_some_and(|s| keys.contains(&s)))
+        .filter_map(|b| b["id"].as_str().map(Into::into))
+        .collect()
 }
 #[cfg(test)]
 mod tests {
@@ -310,6 +344,14 @@ mod tests {
         assert_eq!(landscape_stream(&[streams[0].clone(), streams[2].clone()], "").as_deref(), Some("r"));
         assert_eq!(stream_with_key(&streams, "dddd").as_deref(), Some("d"));
         assert_eq!(stream_with_key(&streams, ""), None);
+    }
+    #[test]
+    fn going_live_unlinks_only_upcoming_broadcasts_on_our_keys() {
+        let b = |id: &str, stream: &str, state: &str| j!({"id":id,"status":{"lifeCycleStatus":state},"contentDetails":{"boundStreamId":stream}});
+        let items = [b("mine", "k", "ready"), b("twin", "p", "ready"), b("old", "k", "ready"), b("made", "p", "created"), b("live", "k", "live"), b("done", "k", "complete"), b("other", "x", "ready"), b("loose", "", "created")];
+        let (mine, twin) = ("mine".to_owned(), "twin".to_owned());
+        assert_eq!(competing(&items, &[&mine, &twin]), ["old", "made"]);
+        assert_eq!(competing(&items, &[&mine, &String::new()]), ["old"]);
     }
     #[test]
     fn thumbnail_checks_content_not_extension() {
