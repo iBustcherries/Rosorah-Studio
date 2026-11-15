@@ -327,7 +327,7 @@ fn youtube_broadcast(ui: &mut egui::Ui, account: &mut crate::accounts::Account, 
     }
     let unsaved = saved.as_ref() != Some(&*draft);
     if live {
-        if ui.add_enabled(!draft.title.trim().is_empty(), egui::Button::new("Update on YouTube")).clicked() {
+        if ui.add_enabled(!draft.title.trim().is_empty(), egui::Button::new("Update title & category")).on_hover_text("Changes your live YouTube broadcast now").clicked() {
             *saved = Some(draft.clone());
             let (title, category, description, thumbnail) = (draft.title.clone(), draft.category.clone(), draft.description.clone(), draft.thumbnail.clone());
             account.send(Command::Update { title, category, description });
@@ -339,7 +339,7 @@ fn youtube_broadcast(ui: &mut egui::Ui, account: &mut crate::accounts::Account, 
         ui.hyperlink_to("Open on YouTube", format!("https://www.youtube.com/watch?v={}", account.broadcast));
     } else if let Some(id) = scheduled {
         let mut details = draft.clone();
-        if ui.add_enabled(!details.title.trim().is_empty(), egui::Button::new("Save to YouTube")).on_hover_text("Puts these details on the scheduled broadcast now").clicked() {
+        if ui.add_enabled(!details.title.trim().is_empty(), egui::Button::new("Update title & category")).on_hover_text("Puts these details on the scheduled broadcast now").clicked() {
             // A thumbnail already sent isn't sent again.
             if details.thumbnail == account.thumbnail_sent {
                 details.thumbnail.clear();
@@ -350,10 +350,10 @@ fn youtube_broadcast(ui: &mut egui::Ui, account: &mut crate::accounts::Account, 
         }
         ui.small("When you press Start streaming, Rosorah goes live on this scheduled broadcast with these details. Its thumbnail stays as it is on YouTube unless you choose another.");
     } else {
-        if ui.add_enabled(unsaved && !draft.title.trim().is_empty(), egui::Button::new(if unsaved { "Save" } else { "Saved ✓" })).on_hover_text("Keeps these details for your next stream, also after Rosorah restarts").clicked() {
+        if ui.add_enabled(unsaved && !draft.title.trim().is_empty(), egui::Button::new("Update title & category")).on_hover_text("Keeps these details for your next stream, also after Rosorah restarts").clicked() {
             *saved = Some(draft.clone());
         }
-        ui.small("Nothing goes to YouTube until you press Start streaming. Then Rosorah makes the broadcast and it goes live with your stream.");
+        ui.small("Rosorah keeps these for your stream; nothing goes to YouTube until you press Start streaming. Then Rosorah makes the broadcast and it goes live with your stream.");
     }
     ui.collapsing("Stream keys", |ui| {
         ui.small("Your broadcast uses the YouTube stream keys in Streaming services: the landscape one, and the portrait one when that connection is on. Without a key there, your channel's default key.");
