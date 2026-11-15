@@ -238,6 +238,8 @@ pub(crate) fn pick_in_background(mode: crate::desktop::Pick, title: &'static str
     });
     rx
 }
+/// How wide the YouTube broadcast fields are. Fixed, not the window's width, so the window can still be made narrower.
+const YOUTUBE_FIELD: f32 = 320.;
 /// YouTube's broadcast settings, like Twitch's and Kick's: pick a broadcast (or a new one) and
 /// edit its title, description, category and thumbnail in one place.
 fn youtube_broadcast(ui: &mut egui::Ui, account: &mut crate::accounts::Account, youtube_public: &mut bool, picker: &mut Option<mpsc::Receiver<Option<PathBuf>>>, preview: Option<&egui::TextureHandle>) {
@@ -247,7 +249,7 @@ fn youtube_broadcast(ui: &mut egui::Ui, account: &mut crate::accounts::Account, 
     let current = if creating { "New broadcast".to_owned() } else { account.broadcasts.iter().find(|b| b.id == account.broadcast).map(|b| b.name.clone()).unwrap_or_else(|| "Newly created broadcast".into()) };
     let mut selected = None;
     ui.label("Broadcast");
-    egui::ComboBox::from_id_salt("broadcast").width(ui.available_width()).selected_text(current).show_ui(ui, |ui| {
+    egui::ComboBox::from_id_salt("broadcast").width(YOUTUBE_FIELD).selected_text(current).show_ui(ui, |ui| {
         if ui.selectable_label(creating, "+ New broadcast").clicked() {
             account.creating = true;
         }
@@ -269,9 +271,9 @@ fn youtube_broadcast(ui: &mut egui::Ui, account: &mut crate::accounts::Account, 
         (&mut account.title, &mut account.description, &mut account.category)
     };
     ui.label("Title");
-    ui.add(egui::TextEdit::singleline(title).char_limit(100).desired_width(f32::INFINITY));
+    ui.add(egui::TextEdit::singleline(title).char_limit(100).desired_width(YOUTUBE_FIELD));
     ui.label("Description");
-    ui.add(egui::TextEdit::multiline(description).desired_rows(3).desired_width(f32::INFINITY));
+    ui.add(egui::TextEdit::multiline(description).desired_rows(3).desired_width(YOUTUBE_FIELD));
     egui::ComboBox::from_id_salt("youtube_category").selected_text(account.categories.iter().find(|c| c.id == *category).map(|c| c.name.as_str()).unwrap_or("Category")).show_ui(ui, |ui| {
         for c in &account.categories {
             ui.selectable_value(category, c.id.clone(), &c.name);
@@ -279,13 +281,13 @@ fn youtube_broadcast(ui: &mut egui::Ui, account: &mut crate::accounts::Account, 
     });
     ui.label("Thumbnail (JPEG or PNG, up to 2 MiB)");
     ui.horizontal(|ui| {
-        ui.add(egui::TextEdit::singleline(&mut account.draft.thumbnail).desired_width((ui.available_width() - 90.).max(80.)));
+        ui.add(egui::TextEdit::singleline(&mut account.draft.thumbnail).desired_width(YOUTUBE_FIELD - 80.));
         if ui.add_enabled(picker.is_none(), egui::Button::new("Choose…")).clicked() {
             *picker = Some(pick_in_background(crate::desktop::Pick::Open, "Choose YouTube thumbnail"));
         }
     });
     if let Some(texture) = preview {
-        let w = ui.available_width().min(240.);
+        let w = 240.;
         ui.image((texture.id(), egui::vec2(w, w * texture.size()[1] as f32 / texture.size()[0] as f32)));
     }
     if creating {
