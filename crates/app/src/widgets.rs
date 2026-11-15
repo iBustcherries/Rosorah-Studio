@@ -198,7 +198,7 @@ impl State {
                     // The ticker: every game on one scrolling line.
                     rows.join("     •     ")
                 };
-                format!("{label} · {status}\n{body}")
+                if status.is_empty() { format!("{label}\n{body}") } else { format!("{label} · {status}\n{body}") }
             }
             Kind::Timer => {
                 let seconds = if self.settings.timer_up {

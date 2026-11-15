@@ -136,20 +136,15 @@ pub fn snapshot(settings: &Sports) -> (Vec<Game>, String) {
         })
         .cloned()
         .collect();
-    let status = match c.updated {
-        Some(t) if t.elapsed().as_secs() > 150 => {
-            format!("Stale · last update {} min ago", t.elapsed().as_secs() / 60)
-        }
-        Some(t) => format!("Updated {}s ago", t.elapsed().as_secs() / 10 * 10),
-        None => {
-            if c.key.is_empty() {
-                "Connect sports in widget settings".into()
-            } else if c.busy {
-                "Loading scores…".into()
-            } else {
-                c.status.clone()
-            }
-        }
+    // Once scores have loaded the widget shows none; before that, why it's empty.
+    let status = if c.updated.is_some() {
+        String::new()
+    } else if c.key.is_empty() {
+        "Connect sports in widget settings".into()
+    } else if c.busy {
+        "Loading scores…".into()
+    } else {
+        c.status.clone()
     };
     (games, status)
 }
