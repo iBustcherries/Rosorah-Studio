@@ -57,7 +57,7 @@ mod tests {
         });
         for i in 0..2 {
             let scene = p.canvases[i].scene;
-            p.scenes.iter_mut().find(|s| s.id == scene).unwrap().layers = vec![Layer { crop: [0.;4], group: 0, frame: Default::default(), look: Default::default(),
+            p.scene_mut(scene).unwrap().layers = vec![Layer { crop: [0.;4], group: 0, frame: Default::default(), look: Default::default(),
                 source: id,
                 rect: [0.2, 0.1, 0.3, 0.3],
                 visible: true,
@@ -86,19 +86,19 @@ mod tests {
             assert!(!fit.update(&mut p, &BTreeMap::from([(id, dimensions)])));
         }
         let scene = p.canvases[0].scene;
-        p.scenes.iter_mut().find(|s| s.id == scene).unwrap().layers[0].rect[3] = 0.9;
+        p.scene_mut(scene).unwrap().layers[0].rect[3] = 0.9;
         assert!(
             !fit.update(&mut p, &BTreeMap::from([(id, [1080, 1920])])),
             "Stable input must not fight manual resizing"
         );
-        p.scenes.iter_mut().find(|s| s.id == scene).unwrap().layers[0].locked = true;
+        p.scene_mut(scene).unwrap().layers[0].locked = true;
         fit.update(&mut p, &BTreeMap::from([(id, [640, 480])]));
         assert_eq!(
             p.scenes.iter().find(|s| s.id == scene).unwrap().layers[0].rect[3],
             0.9
         );
         let SourceKind::VideoCamera(settings) =
-            &mut p.sources.iter_mut().find(|s| s.id == id).unwrap().kind
+            &mut p.source_mut(id).unwrap().kind
         else {
             panic!()
         };

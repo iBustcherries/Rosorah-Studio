@@ -200,7 +200,7 @@ impl Studio {
             note(ui, "This layer is locked. Unlock it from its right-click menu to move or resize it.");
         }
         section(ui, tab == PropertiesTab::Source, None, |ui| {
-            if let Some(source) = self.project.sources.iter_mut().find(|s| s.id == id) {
+            if let Some(source) = self.project.source_mut(id) {
                 ui.horizontal(|ui| {
                     ui.label("Name");
                     changed |= ui.text_edit_singleline(&mut source.name).changed();
@@ -466,12 +466,8 @@ impl Studio {
                 changed = true;
             }
             if let Some(lut) = pick {
-                let (tx, rx) = std::sync::mpsc::channel();
-                self.look_picker = Some((scene_id, i, lut, rx));
-                std::thread::spawn(move || {
-                    let title = if lut { "Choose a .cube colour look-up table" } else { "Choose a mask picture (PNG or JPEG)" };
-                    let _ = tx.send(crate::desktop::pick(crate::desktop::Pick::Open, title, "").ok().flatten());
-                });
+                let title = if lut { "Choose a .cube colour look-up table" } else { "Choose a mask picture (PNG or JPEG)" };
+                self.look_picker = Some((scene_id, i, lut, pick_in_background(crate::desktop::Pick::Open, title)));
             }
         });
         ui.separator();

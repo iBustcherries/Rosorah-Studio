@@ -195,11 +195,8 @@ impl State {
                         .collect::<Vec<_>>()
                         .join("\n")
                 } else {
-                    rows.join(if self.settings.sports.layout == ScoreLayout::Ticker {
-                        "     •     "
-                    } else {
-                        "\n"
-                    })
+                    // The ticker: every game on one scrolling line.
+                    rows.join("     •     ")
                 };
                 format!("{label} · {status}\n{body}")
             }
@@ -714,23 +711,14 @@ impl Backend for Renderer {
         Ok(())
     }
 }
-/// A chosen installed font, or the widget's own font when none is set or it can't load.
-fn font_or(path: &str, face: FontFace) -> FontArc {
-    crate::fonts::load(path).unwrap_or_else(|| font(face).clone())
+/// A chosen installed font, or Roboto when none is set or it can't load.
+fn font_or(path: &str) -> FontArc {
+    crate::fonts::load(path).unwrap_or_else(|| sans().clone())
 }
-fn font(face: FontFace) -> &'static FontArc {
-    static MONO: OnceLock<FontArc> = OnceLock::new();
+/// The bundled Roboto.
+fn sans() -> &'static FontArc {
     static SANS: OnceLock<FontArc> = OnceLock::new();
-    match face {
-        FontFace::Mono => MONO.get_or_init(|| {
-            let fonts = eframe::egui::FontDefinitions::default();
-            FontArc::try_from_vec(fonts.font_data["Hack"].font.to_vec()).expect("bundled font")
-        }),
-        FontFace::Sans => SANS.get_or_init(|| {
-            FontArc::try_from_slice(include_bytes!("../assets/fonts/Roboto.ttf"))
-                .expect("bundled Roboto")
-        }),
-    }
+    SANS.get_or_init(|| FontArc::try_from_slice(include_bytes!("../assets/fonts/Roboto.ttf")).expect("bundled Roboto"))
 }
 struct Paint {
     pixels: Vec<u8>,
@@ -754,33 +742,6 @@ impl Paint {
             };
         }
         self.pixels[o + 3] = (alpha * 255.).round() as u8;
-    }
-    fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, c: [u8; 4]) {
-        let r = r.min(w / 2).min(h / 2).max(0);
-        for py in y.max(0)..(y + h).min(self.height as i32) {
-            for px in x.max(0)..(x + w).min(self.width as i32) {
-                let dx = (x + r - px).max(px - (x + w - r - 1)).max(0);
-                let dy = (y + r - py).max(py - (y + h - r - 1)).max(0);
-                if dx * dx + dy * dy <= r * r {
-                    self.blend(px, py, c, 1.);
-                }
-            }
-        }
-    }
-    #[allow(clippy::too_many_arguments)]
-    fn text(
-        &mut self,
-        s: &str,
-        x: f32,
-        y: f32,
-        max_w: f32,
-        size: f32,
-        c: [u8; 4],
-        face: FontFace,
-        bold: bool,
-        max_y: f32,
-    ) {
-        self.text_font(s, x, y, max_w, size, c, font(face), bold, max_y);
     }
     #[allow(clippy::too_many_arguments)]
     fn text_font(
@@ -859,9 +820,6 @@ fn chat_pieces(text: &str) -> Vec<ChatPiece<'_>> {
     }
     out
 }
-/// Pictures sit on the text line, a little taller than the letters.
-/// Word wrap that measures emoji and emotes as the pictures they become.
-/// Plain chat text without emote markers, for places that only show text.
 impl Paint {
     fn picture(&mut self, img: &image::RgbaImage, x: f32, y: f32, w: f32, h: f32) {
         let (w, h) = (w.round().max(1.) as u32, h.round().max(1.) as u32);
@@ -920,288 +878,8 @@ fn render_frame(s: &Settings, text: &str, value: u64, elapsed: f32) -> anyhow::R
         return Ok(polished_info(s, text, elapsed));
     }
     // An alert box without text is a clear picture at the box's own size, so media fits its shape.
-    let (width, height) = if s.kind == Kind::AlertBox { (s.layout_width.clamp(96, 960), s.layout_height.clamp(96, 960)) } else { (960, 400) };
-    let mut p = Paint {
-        pixels: vec![0; (width * height * 4) as usize],
-        width,
-        height,
-    };
-    if s.kind == Kind::AlertBox && text.is_empty() {
-        return Ok(Frame { shared: None,
-            width,
-            height,
-            rgba: p.pixels,
-        });
-    }
-    p.pixels = s.background.repeat((width * height) as usize);
-    let radius = s.radius.min(40) as i32;
-    for y in 0..radius {
-        for x in 0..radius {
-            if (radius - x) * (radius - x) + (radius - y) * (radius - y) > radius * radius {
-                for (px, py) in [(x, y), (959 - x, y), (x, 399 - y), (959 - x, 399 - y)] {
-                    let o = ((py * 960 + px) * 4) as usize;
-                    p.pixels[o..o + 4].fill(0);
-                }
-            }
-        }
-    }
-
-    let classic = matches!(s.theme, Theme::Windows98 | Theme::WindowsXP);
-    if classic {
-        p.rect(
-            3,
-            3,
-            954,
-            46,
-            if s.theme == Theme::WindowsXP { 6 } else { 0 },
-            s.accent,
-        );
-        p.rect(4, 398, 952, 2, 0, [80, 80, 80, 255]);
-        p.rect(0, 0, 960, 2, 0, [255, 255, 255, 255]);
-    }
-    let size = s.font_size.clamp(16, 96) as f32;
-    if s.kind == Kind::AlertBox {
-        let (top,bottom)=match s.alert_layout { auroracast_core::widgets::AlertLayout::Above=>(24.,115.),auroracast_core::widgets::AlertLayout::Below=>(294.,395.),auroracast_core::widgets::AlertLayout::Over=>(145.,390.) };
-        p.text(text,24.,top,912.,size,s.foreground,s.font,s.bold,bottom);
-    } else if s.kind == Kind::Credits {
-        let rows: Vec<_> = text.lines().collect();
-        let line_height = size * 1.5;
-        let total = rows.len() as f32 * line_height + 400.;
-        let offset = (elapsed * 30.) % total.max(1.);
-        for (i, row) in rows.iter().enumerate() {
-            let y = 400. + i as f32 * line_height - offset;
-            if y > 0. && y < 430. {
-                p.text(row, 24., y, 912., size, s.foreground, s.font, s.bold, 420.);
-            }
-        }
-    } else if s.kind == Kind::QrCode {
-        let payload = s.content.trim();
-        if payload.len() <= 1024
-            && !payload.is_empty()
-            && let Ok(code) = qrcode::QrCode::new(payload.as_bytes())
-        {
-            let n = code.width() as i32;
-            let unit = (350 / (n + 8)).max(1);
-            let width = (n + 8) * unit;
-            p.rect(960 - width - 24, 20, width, width, 0, [255; 4]);
-            for y in 0..n {
-                for x in 0..n {
-                    if code[(x as usize, y as usize)] == qrcode::Color::Dark {
-                        p.rect(
-                            960 - width - 24 + (x + 4) * unit,
-                            20 + (y + 4) * unit,
-                            unit,
-                            unit,
-                            0,
-                            [0, 0, 0, 255],
-                        );
-                    }
-                }
-            }
-            p.text(
-                &s.label,
-                24.,
-                80.,
-                500.,
-                size,
-                s.foreground,
-                s.font,
-                s.bold,
-                380.,
-            );
-        } else {
-            p.text(
-                "Enter a URL or text (up to 1024 bytes)",
-                24.,
-                80.,
-                900.,
-                30.,
-                s.foreground,
-                s.font,
-                false,
-                380.,
-            );
-        }
-    } else if s.kind == Kind::Sports && s.sports.layout == ScoreLayout::Ticker {
-        let (title, body) = text.split_once('\n').unwrap_or((text, ""));
-        p.text(title, 24., 40., 912., 26., s.foreground, s.font, true, 50.);
-        let scaled = font(s.font).as_scaled(PxScale::from(size));
-        let length: f32 = body
-            .chars()
-            .take(2000)
-            .map(|c| scaled.h_advance(scaled.glyph_id(c)))
-            .sum();
-        let cycle = length + 120.;
-        let offset = (elapsed * s.sports.speed.clamp(10, 160) as f32) % cycle.max(1.);
-        let first = if s.sports.rightward {
-            offset - cycle
-        } else {
-            -offset
-        };
-        for x in [first, first + cycle] {
-            p.text(
-                body,
-                x + 24.,
-                180.,
-                length + 1.,
-                size,
-                s.foreground,
-                s.font,
-                s.bold,
-                240.,
-            );
-        }
-    } else if s.kind == Kind::Chat {
-        let mut lines = text.lines();
-        let title = lines.next().unwrap_or("");
-        p.text(
-            title,
-            20.,
-            35.,
-            920.,
-            26.,
-            if classic { [255; 4] } else { s.foreground },
-            s.font,
-            true,
-            45.,
-        );
-        let mut rows: Vec<_> = lines.collect();
-        if s.reverse {
-            rows.reverse();
-        }
-        let mut y = 58.;
-        for (i, row) in rows.iter().rev().take(6).rev().enumerate() {
-            let h = (size * 1.3 + 14.).min(74.);
-            if y + h > 395. {
-                break;
-            }
-            let accent = if s.theme == Theme::Unified {
-                if row.starts_with("Twitch") {
-                    [145, 70, 255, 235]
-                } else {
-                    [220, 40, 50, 235]
-                }
-            } else {
-                s.accent
-            };
-            let width = if s.layout == auroracast_core::widgets::Layout::Bubbles
-                || s.theme == Theme::Bubbles
-            {
-                (row.chars().count() as f32 * size * 0.53 + 30.).clamp(150., 910.)
-            } else {
-                920.
-            };
-            let x = if s.theme == Theme::Bubbles && i % 2 == 1 {
-                940. - width
-            } else {
-                20.
-            };
-            if s.layout != auroracast_core::widgets::Layout::Lines {
-                let mut fill = accent;
-                fill[3] = if s.theme == Theme::Bubbles { 230 } else { 65 };
-                p.rect(
-                    x as i32,
-                    y as i32,
-                    width as i32,
-                    h as i32,
-                    s.radius as i32,
-                    fill,
-                );
-                p.rect(x as i32, y as i32, 4, h as i32, 0, accent);
-            }
-            p.text(
-                row,
-                x + 12.,
-                y + size,
-                width - 24.,
-                size,
-                s.foreground,
-                s.font,
-                s.bold,
-                y + h - 2.,
-            );
-            y += h + s.spacing.min(30) as f32;
-        }
-    } else {
-        p.text(
-            text,
-            24.,
-            if classic { 34. } else { size + 14. },
-            912.,
-            if classic { size.min(28.) } else { size },
-            s.foreground,
-            s.font,
-            s.bold,
-            if s.is_goal() { 225. } else { 385. },
-        );
-    }
-    if s.is_goal() {
-        let t = (value as f64 / s.target.max(1) as f64).clamp(0., 1.) as f32;
-        let c = s.accent;
-        let dim = [c[0], c[1], c[2], 55];
-        match s.goal_style {
-            GoalStyle::Bar => {
-                p.rect(24, 286, 912, 64, 12, dim);
-                p.rect(24, 286, (912. * t) as i32, 64, 12, c);
-            }
-            GoalStyle::Vertical | GoalStyle::Thermometer => {
-                p.rect(840, 55, 64, 310, 30, dim);
-                p.rect(840, 365 - (310. * t) as i32, 64, (310. * t) as i32, 30, c);
-            }
-            GoalStyle::Ring => {
-                for y in 215..390 {
-                    for x in 390..565 {
-                        let dx = x as f32 - 477.;
-                        let dy = y as f32 - 302.;
-                        let d = (dx * dx + dy * dy).sqrt();
-                        if (57.0..=85.0).contains(&d) {
-                            let angle = (dy.atan2(dx) + std::f32::consts::FRAC_PI_2)
-                                .rem_euclid(std::f32::consts::TAU)
-                                / std::f32::consts::TAU;
-                            p.blend(x, y, if angle <= t { c } else { dim }, 1.);
-                        }
-                    }
-                }
-            }
-            GoalStyle::Counter => {}
-            GoalStyle::Segments | GoalStyle::Milestones => {
-                for i in 0..10 {
-                    p.rect(
-                        24 + i * 92,
-                        286,
-                        80,
-                        64,
-                        5,
-                        if (i as f32) < t * 10. { c } else { dim },
-                    );
-                }
-            }
-            GoalStyle::Hearts => {
-                for i in 0..10 {
-                    let color = if (i as f32) < t * 10. { c } else { dim };
-                    let x = 25 + i * 92;
-                    p.rect(x, 284, 28, 22, 5, color);
-                    p.rect(x + 28, 284, 28, 22, 5, color);
-                    for yy in 0..28 {
-                        p.rect(x + yy, 305 + yy, 56 - 2 * yy, 1, 0, color);
-                    }
-                }
-            }
-            GoalStyle::Garden => {
-                for i in 0..10 {
-                    let x = 50 + i * 90;
-                    let on = (i as f32) < t * 10.;
-                    p.rect(x, 320, 8, 45, 0, if on { [60, 185, 95, 255] } else { dim });
-                    p.rect(x - 18, 302, 44, 28, 14, if on { c } else { dim });
-                }
-            }
-        }
-    }
-    Ok(Frame { shared: None,
-        width,
-        height,
-        rgba: p.pixels,
-    })
+    let (width, height) = (s.layout_width.clamp(96, 960), s.layout_height.clamp(96, 960));
+    Ok(Frame { shared: None, width, height, rgba: vec![0; (width * height * 4) as usize] })
 }
 #[cfg(test)]
 mod tests {
@@ -1936,7 +1614,7 @@ mod widget_regressions {
         hub.0.lock().unwrap().insert(1, Arc::new(Mutex::new(State::new(Settings { kind: Kind::AlertBox, ..Default::default() }))));
         let mut p = auroracast_core::Project::default();
         let scene = p.canvases[0].scene;
-        p.scenes.iter_mut().find(|s| s.id == scene).unwrap().layers.push(auroracast_core::Layer {
+        p.scene_mut(scene).unwrap().layers.push(auroracast_core::Layer {
             crop: [0.; 4], group: 0, frame: Default::default(), look: Default::default(),
             source: 1, rect: [0., 0., 1., 1.], visible: true, locked: false, opacity: 1.,
         });

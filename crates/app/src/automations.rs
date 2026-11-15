@@ -81,12 +81,11 @@ impl Scheduler {
         self.jobs.len()
     }
     #[cfg(test)]
-    pub fn tick(&mut self, p: &Project) -> Vec<Action> {
-        self.tick_media(p, |_| (false, None))
+    pub fn tick(&mut self) -> Vec<Action> {
+        self.tick_media(|_| (false, None))
     }
     pub fn tick_media(
         &mut self,
-        _p: &Project,
         status: impl Fn(Id) -> (bool, Option<String>),
     ) -> Vec<Action> {
         let mut out = Vec::new();
@@ -486,11 +485,7 @@ const AUTOMATION_TEMPLATES: [(&str, EventKind, &str); 5] = [
 /// A ready-to-use rule: alerts show in the shared Alerts box when one exists.
 fn template_rule(p: &mut Project, label: &str, event: EventKind, text: &str) -> Rule {
     let id = p.id();
-    let alert_box = p
-        .sources
-        .iter()
-        .find(|s| matches!(&s.kind, SourceKind::Widget(w) if w.kind == auroracast_core::widgets::Kind::AlertBox))
-        .map(|s| s.id);
+    let alert_box = p.alert_box();
     let widget = p.sources.iter().find(|s| matches!(s.kind, SourceKind::Widget(_))).map(|s| s.id);
     let actions = match (label, event) {
         ("Death counter", _) => match widget {
@@ -902,7 +897,7 @@ impl Editor {
             });
         });
         ui.add_space(6.);
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+        let now = crate::activity::now();
         let mut op = None;
         egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
             for (group, events) in GROUPS {
@@ -1364,15 +1359,7 @@ impl Editor {
                     }
                     let choosing = self.picker.as_ref().is_some_and(|(key, _)| *key == (rule_id, i));
                     if ui.add_enabled(!choosing, egui::Button::new(if path.is_some() { "Change file…" } else { "Choose file…" })).clicked() {
-                        let (tx, rx) = mpsc::channel();
-                        self.picker = Some(((rule_id, i), rx));
-                        std::thread::spawn(move || {
-                            let path = crate::desktop::pick(crate::desktop::Pick::Open, "Choose a picture or video", "").unwrap_or_else(|e| {
-                                crate::capture_log::event(e.to_string());
-                                None
-                            });
-                            let _ = tx.send(path);
-                        });
+                        self.picker = Some(((rule_id, i), crate::studio::pick_in_background(crate::desktop::Pick::Open, "Choose a picture or video")));
                     }
                     if let Some(sample) = self.sample_menu(ui, false) {
                         *sample_choice = Some((i, sample));
@@ -1409,15 +1396,8 @@ impl Editor {
                     }
                     let choosing = self.picker.as_ref().is_some_and(|(key, _)| *key == (rule_id, i));
                     if ui.add_enabled(!choosing, egui::Button::new(if path.is_some() { "Change file…" } else { "Choose file…" })).clicked() {
-                        let (tx, rx) = mpsc::channel();
-                        self.picker = Some(((rule_id, i), rx));
-                        std::thread::spawn(move || {
-                            let path = crate::desktop::pick(crate::desktop::Pick::Open, if sound { "Choose a sound" } else { "Choose a picture or video" }, "").unwrap_or_else(|e| {
-                                crate::capture_log::event(e.to_string());
-                                None
-                            });
-                            let _ = tx.send(path);
-                        });
+                        let title = if sound { "Choose a sound" } else { "Choose a picture or video" };
+                        self.picker = Some(((rule_id, i), crate::studio::pick_in_background(crate::desktop::Pick::Open, title)));
                     }
                     if let Some(sample) = self.sample_menu(ui, sound) {
                         *sample_choice = Some((i, sample));
@@ -1562,7 +1542,6 @@ mod tests {
     use super::*;
     #[test]
     fn sequential_wait_pause_and_stop() {
-        let p = Project::default();
         let mut q = Scheduler::default();
         q.enqueue(
             "one".into(),
@@ -1581,20 +1560,19 @@ mod tests {
                 seconds: 1,
             }],
         );
-        assert!(q.tick(&p).is_empty());
-        assert!(q.tick(&p).is_empty());
+        assert!(q.tick().is_empty());
+        assert!(q.tick().is_empty());
         q.paused = true;
         q.jobs[0].next = Instant::now();
-        assert!(q.tick(&p).is_empty());
+        assert!(q.tick().is_empty());
         q.paused = false;
-        let a = q.tick(&p);
+        let a = q.tick();
         assert!(matches!(&a[0],Action::ShowAlert{template,..}if template=="after"));
         q.clear();
-        assert!(q.tick(&p).is_empty());
+        assert!(q.tick().is_empty());
     }
     #[test]
     fn overlap_interrupt_and_queue_bounds() {
-        let p = Project::default();
         let a = vec![Action::ShowAlert {
             template: "x".into(),
             seconds: 1,
@@ -1603,7 +1581,7 @@ mod tests {
         q.mode = Mode::Overlap;
         q.enqueue("a".into(), a.clone());
         q.enqueue("b".into(), a.clone());
-        assert_eq!(q.tick(&p).len(), 2);
+        assert_eq!(q.tick().len(), 2);
         q.mode = Mode::Interrupt;
         q.enqueue("c".into(), a.clone());
         assert_eq!(q.len(), 1);
@@ -1615,17 +1593,16 @@ mod tests {
     }
     #[test]
     fn queue_waits_for_media_and_skip_targets_current_job() {
-        let p = Project::default();
         let mut q = Scheduler::default();
         q.enqueue("clip".into(), vec![Action::PlayMedia { source: 1 }]);
         q.enqueue("next".into(), vec![Action::PlayMedia { source: 2 }]);
-        assert_eq!(q.tick_media(&p, |_| (true, None)).len(), 1);
+        assert_eq!(q.tick_media(|_| (true, None)).len(), 1);
         q.jobs[0].media[0].1 = Instant::now() - Duration::from_secs(1);
-        assert!(q.tick_media(&p, |_| (true, None)).is_empty());
+        assert!(q.tick_media(|_| (true, None)).is_empty());
         assert_eq!(q.len(), 2);
-        assert!(q.tick_media(&p, |_| (false, None)).is_empty());
+        assert!(q.tick_media(|_| (false, None)).is_empty());
         assert_eq!(q.len(), 1);
-        assert_eq!(q.tick_media(&p, |_| (true, None)).len(), 1);
+        assert_eq!(q.tick_media(|_| (true, None)).len(), 1);
         assert_eq!(q.skip(), vec![2]);
         assert_eq!(q.len(), 0);
     }

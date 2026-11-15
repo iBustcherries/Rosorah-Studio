@@ -76,7 +76,7 @@ impl Studio {
     pub(crate) fn new_alert_box(&mut self, rule: Id, step: usize) {
         let count = self.project.sources.iter().filter(|s| matches!(&s.kind, SourceKind::Widget(w) if w.kind == widgets::Kind::AlertBox)).count();
         let id = self.create_widget(widgets::Kind::AlertBox);
-        if let Some(s) = self.project.sources.iter_mut().find(|s| s.id == id) {
+        if let Some(s) = self.project.source_mut(id) {
             s.name = format!("Alerts {}", count + 1);
         }
         if let Some(auroracast_core::Action::DisplayAlert { source, .. }) = self.project.rules.iter_mut().find(|r| r.id == rule).and_then(|r| r.actions.get_mut(step)) {
@@ -88,8 +88,8 @@ impl Studio {
     fn add_widget(&mut self, kind: widgets::Kind) {
         let scene = self.project.canvases[self.canvas].scene;
         if kind == widgets::Kind::AlertBox
-            && let Some(id) = self.project.sources.iter().find(|s| matches!(&s.kind, SourceKind::Widget(w) if w.kind == widgets::Kind::AlertBox)).map(|s|s.id) {
-                if let Some(scene) = self.project.scenes.iter_mut().find(|s|s.id==scene) {
+            && let Some(id) = self.project.alert_box() {
+                if let Some(scene) = self.project.scene_mut(scene) {
                     let index = if let Some(i)=scene.layers.iter().position(|l|l.source==id) {scene.layers[i].visible=true;i} else {
                         scene.layers.push(Layer{ frame: Default::default(), look: Default::default(),source:id,rect:[0.15,0.1,0.7,0.35],visible:true,locked:false,opacity:1.,crop:[0.;4],group:0});scene.layers.len()-1
                     };
@@ -119,7 +119,7 @@ impl Studio {
             name: if kind==widgets::Kind::AlertBox {"Alerts".into()}else{kind.label().into()},
             kind: SourceKind::Widget(settings),
         });
-        if let Some(scene) = self.project.scenes.iter_mut().find(|s| s.id == scene) {
+        if let Some(scene) = self.project.scene_mut(scene) {
             scene.layers.push(Layer { crop: [0.;4], group: 0, frame: Default::default(), look: Default::default(),
                 source: id,
                 rect: [0.1, 0.1, 0.8, height],
@@ -160,7 +160,7 @@ impl Studio {
      if ui.add_enabled(!editor.preset_name.trim().is_empty(),egui::Button::new("Save style")).clicked(){self.project.preferences.widget_styles.insert(editor.preset_name.trim().to_string(),style.clone());self.changed();}
      let presets:Vec<_>=self.project.preferences.widget_styles.iter().map(|(n,s)|(n.clone(),s.clone())).collect();
      for (name,style) in presets{ui.horizontal(|ui|{if ui.button(&name).clicked(){self.apply_widget_style(id,&style);}if ui.small_button("×").on_hover_text("Delete saved style").clicked(){self.project.preferences.widget_styles.remove(&name);self.changed();}});}
-     if ui.button("Apply this style to scene widgets").clicked(){let scene=self.project.canvases[self.canvas].scene;let ids:Vec<_>=self.project.scene(scene).map(|s|s.layers.iter().map(|l|l.source).collect()).unwrap_or_default();for source in ids{if let Some(Source{kind:SourceKind::Widget(settings),..})=self.project.sources.iter_mut().find(|s|s.id==source){style.apply(settings);}}self.changed();}
+     if ui.button("Apply this style to scene widgets").clicked(){let scene=self.project.canvases[self.canvas].scene;let ids:Vec<_>=self.project.scene(scene).map(|s|s.layers.iter().map(|l|l.source).collect()).unwrap_or_default();for source in ids{if let Some(Source{kind:SourceKind::Widget(settings),..})=self.project.source_mut(source){style.apply(settings);}}self.changed();}
     });
     let ui=&mut cols[1];ui.horizontal(|ui|{ui.strong("Preview");ui.selectable_value(&mut editor.sample,true,"Sample data");ui.selectable_value(&mut editor.sample,false,"Live");});
     ui.small(if editor.sample{"Sample preview only — no alerts, chat posts or goal changes are triggered."}else{"Uses the source frame when visible. Hidden sources show a static preview."});
@@ -193,7 +193,7 @@ impl Studio {
         if let Some(Source {
             kind: SourceKind::Widget(settings),
             ..
-        }) = self.project.sources.iter_mut().find(|s| s.id == id)
+        }) = self.project.source_mut(id)
         {
             style.apply(settings);
             self.changed();

@@ -23,7 +23,6 @@ struct Cache {
     games: Vec<Game>,
     status: String,
     updated: Option<Instant>,
-    requested: Option<Instant>,
     busy: bool,
     next: Option<Instant>,
 }
@@ -86,7 +85,6 @@ pub fn status() -> String {
 pub fn snapshot(settings: &Sports) -> (Vec<Game>, String) {
     let mut c = cache().lock().unwrap();
     let now = Instant::now();
-    c.requested = Some(now);
     if !c.key.is_empty() && !c.busy && c.next.is_none_or(|t| now >= t) {
         c.busy = true;
         c.next = Some(now + Duration::from_secs(65));

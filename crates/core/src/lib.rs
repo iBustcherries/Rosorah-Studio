@@ -322,8 +322,6 @@ impl Transition {
     pub fn blends(self) -> bool {
         matches!(self, Self::Fade | Self::Wipe | Self::Slide | Self::Swipe | Self::PatternWipe | Self::FadeToColor)
     }
-    /// Transitions drawn by the compositor that take a duration.
-    pub const TIMED: [Self; 7] = [Self::Fade, Self::Wipe, Self::Move, Self::Slide, Self::Swipe, Self::PatternWipe, Self::FadeToColor];
 }
 /// Settings for Pattern wipe and Fade to colour.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -710,22 +708,6 @@ impl Platform {
             Self::Donations => [255, 198, 92],
         }
     }
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct ChatCapabilities {
-    pub receive: bool,
-    pub send: bool,
-    pub delete: bool,
-    pub timeout: bool,
-    pub ban: bool,
-}
-
-/// No connector is registered in v0.1. Credentials must later live in the OS keyring.
-pub trait ChatConnector: Send {
-    fn platform(&self) -> Platform;
-    fn capabilities(&self) -> ChatCapabilities;
-    fn send(&mut self, text: &str) -> Result<()>;
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1523,6 +1505,16 @@ impl Project {
     }
     pub fn source(&self, id: Id) -> Option<&Source> {
         self.sources.iter().find(|s| s.id == id)
+    }
+    /// The first alert box: alerts show here unless they're given a box of their own.
+    pub fn alert_box(&self) -> Option<Id> {
+        self.sources.iter().find(|s| matches!(&s.kind, SourceKind::Widget(w) if w.kind == widgets::Kind::AlertBox)).map(|s| s.id)
+    }
+    pub fn scene_mut(&mut self, id: Id) -> Option<&mut Scene> {
+        self.scenes.iter_mut().find(|s| s.id == id)
+    }
+    pub fn source_mut(&mut self, id: Id) -> Option<&mut Source> {
+        self.sources.iter_mut().find(|s| s.id == id)
     }
     /// Adds a mixer channel (on Track 1, and DRM free) for a media source's sound and returns it.
     pub fn add_media_audio(&mut self, source: Id, name: String) -> &mut AudioChannel {
@@ -2394,7 +2386,7 @@ mod transition_media_tests {
         assert_eq!(at(&p, second), Some(([0.1, 0.1, 0.5, 0.3], true)), "a scene without it gets it");
         assert_eq!(at(&p, inner), None, "a scene shown inside another would draw it twice");
         // An edit in a scene that isn't the current one still leads.
-        let l = p.scenes.iter_mut().find(|s| s.id == second).unwrap().layers.iter_mut().find(|l| l.source == alerts).unwrap();
+        let l = p.scene_mut(second).unwrap().layers.iter_mut().find(|l| l.source == alerts).unwrap();
         l.rect = [0.6, 0.6, 0.3, 0.2];
         l.visible = false;
         assert!(p.sync_every_scene(&mut last));

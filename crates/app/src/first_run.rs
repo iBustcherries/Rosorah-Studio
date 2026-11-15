@@ -56,7 +56,7 @@ impl Studio {
                     }
                     _ => {
                         ui.label("Record ten seconds of your main video and sound. It stays on your computer and doesn't go live.");
-                        if ui.add_enabled(self.live_recording.is_none() && self.live_stream.is_none(), self.primary_button("Record a 10-second test")).clicked() {
+                        if ui.add_enabled(!self.on_air(), self.primary_button("Record a 10-second test")).clicked() {
                             self.start_recording();
                             self.tools.test_pending = self.live_recording.is_some();
                         }
@@ -223,12 +223,7 @@ impl Studio {
             settings.content = content.into();
             SourceKind::Widget(settings)
         };
-        let alerts = self
-            .project
-            .sources
-            .iter()
-            .find(|s| matches!(&s.kind, SourceKind::Widget(w) if w.kind == widgets::Kind::AlertBox))
-            .map(|s| s.id);
+        let alerts = self.project.alert_box();
         let alerts = match (kind, alerts) {
             (Starter::Recording, _) => None,
             (_, Some(id)) => Some(id),

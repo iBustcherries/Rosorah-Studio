@@ -108,7 +108,6 @@ pub struct Snapshot {
     pub received: u64,
     /// Frames replaced in Rosorah's mailbox before the compositor consumed them.
     pub replaced: u64,
-    pub frame_age_ms: Option<u128>,
     /// Time the consumed frame waited in the latest-frame mailbox.
     pub mailbox_ms: Option<f64>,
     pub game: Option<GameProcess>,
@@ -289,7 +288,6 @@ impl Engine {
                 dimensions: None,
                 received: 0,
                 replaced: 0,
-                frame_age_ms: None,
                 mailbox_ms: None,
                 game: None,
             },
@@ -351,9 +349,7 @@ impl Engine {
     pub fn snapshot(&self, id: SourceId) -> Option<Snapshot> {
         self.workers.get(&id).map(|w| {
             let s = w.output.0.lock().unwrap();
-            let mut v = s.snapshot.clone();
-            v.frame_age_ms = s.last_frame.map(|t| t.elapsed().as_millis());
-            v
+            s.snapshot.clone()
         })
     }
     pub fn running(&self, id: SourceId) -> bool {

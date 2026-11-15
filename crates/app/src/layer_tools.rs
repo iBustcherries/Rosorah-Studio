@@ -5,7 +5,7 @@ impl Studio {
    // A sports strip wider than 10:1 (a ticker across the whole video) grows wider rather than being squashed.
    let strip=matches!(self.project.source(l.source).map(|s|&s.kind),Some(SourceKind::Widget(s))if s.kind==widgets::Kind::Sports);if strip&&h*scale<96.{scale=96./h.max(1.);}
    (l.source,(w*scale).round().clamp(96.,if strip{3840.}else{960.})as u32,(h*scale).round().clamp(96.,960.)as u32)}).collect();
-  for(id,w,h)in dimensions{if let Some(Source{kind:SourceKind::Widget(s),..})=self.project.sources.iter_mut().find(|s|s.id==id){s.layout_width=w;s.layout_height=h;}}
+  for(id,w,h)in dimensions{if let Some(Source{kind:SourceKind::Widget(s),..})=self.project.source_mut(id){s.layout_width=w;s.layout_height=h;}}
  }
 
  fn select_layer(&mut self,scene:Id,index:usize,add:bool){
@@ -48,7 +48,7 @@ impl Studio {
 cloned.insert(old,id);id};layer.source=id;}
    if layer.group!=0{layer.group=*groups.entry(layer.group).or_insert_with(||{let n=next_group;next_group+=1;n});}copies.push(layer);
   }
-  self.project.scenes.iter_mut().find(|s|s.id==destination).unwrap().layers.extend(copies);self.changed();self.message="Selection copied to the destination canvas's current scene".into();
+  self.project.scene_mut(destination).unwrap().layers.extend(copies);self.changed();self.message="Selection copied to the destination canvas's current scene".into();
  }
  fn layer_rename_window(&mut self,ctx:&egui::Context){
   let Some((id,mut name))=self.layer_rename.clone()else{return};
@@ -64,14 +64,14 @@ cloned.insert(old,id);id};layer.source=id;}
   });
   if ctx.input(|i|i.key_pressed(egui::Key::Escape)){cancel=true;}
   if save{
-   if let Some(source)=self.project.sources.iter_mut().find(|s|s.id==id){let old=std::mem::replace(&mut source.name,name.trim().to_owned());for channel in self.project.audio.iter_mut().filter(|c|c.media_source==Some(id)&&c.name==old){channel.name=name.trim().to_owned();}}
+   if let Some(source)=self.project.source_mut(id){let old=std::mem::replace(&mut source.name,name.trim().to_owned());for channel in self.project.audio.iter_mut().filter(|c|c.media_source==Some(id)&&c.name==old){channel.name=name.trim().to_owned();}}
    self.changed();self.layer_rename=None;
   }else if !open||cancel{self.layer_rename=None;}else{self.layer_rename=Some((id,name));}
  }
  fn layer_tools_windows(&mut self,ctx:&egui::Context){
   self.layer_rename_window(ctx);
   self.layer_properties_window(ctx);
-  if let Some((scene,i))=self.pending_layer_delete.take()&& let Some(s)=self.project.scenes.iter_mut().find(|s|s.id==scene)&& s.layers.get(i).is_some_and(|l|!l.locked){let source=s.layers.remove(i).source;let everywhere=self.project.every_scene(source);if everywhere{self.project.remove_from_every_scene(scene,source);}self.selections.remove(&scene);self.layer=None;self.crop_layer=None;self.changed();let name=self.project.source(source).map(|s|s.name.clone()).unwrap_or_default();self.deleted(if everywhere{format!("Removed {name} from every scene")}else{format!("Removed {name} from this scene")});}
+  if let Some((scene,i))=self.pending_layer_delete.take()&& let Some(s)=self.project.scene_mut(scene)&& s.layers.get(i).is_some_and(|l|!l.locked){let source=s.layers.remove(i).source;let everywhere=self.project.every_scene(source);if everywhere{self.project.remove_from_every_scene(scene,source);}self.selections.remove(&scene);self.layer=None;self.crop_layer=None;self.changed();let name=self.project.source(source).map(|s|s.name.clone()).unwrap_or_default();self.deleted(if everywhere{format!("Removed {name} from every scene")}else{format!("Removed {name} from this scene")});}
   let Some((scene,index))=self.crop_layer else{return};let Some(si)=self.project.scenes.iter().position(|s|s.id==scene)else{self.crop_layer=None;return};let Some(layer)=self.project.scenes[si].layers.get(index).cloned()else{self.crop_layer=None;return};
   let size=self.captures.reader().latest().into_iter().find(|(id,_)|*id==layer.source).and_then(|(_,frame)|frame).map(|f|[f.width as f32,f.height as f32]).or_else(||match &self.project.source(layer.source)?.kind{SourceKind::Image{path}=>image::image_dimensions(path).ok().map(|(w,h)|[w as f32,h as f32]),_=>None});
   let mut crop=layer.crop;let mut open=true;let mut changed=false;

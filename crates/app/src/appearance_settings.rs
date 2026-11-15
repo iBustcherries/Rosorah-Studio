@@ -51,15 +51,7 @@ impl Studio {
                 changed |= self.new_theme();
             }
             if ui.add_enabled(self.theme_import.is_none(), egui::Button::new("Import theme…")).on_hover_text("Copies a theme file (.toml) into your themes folder").clicked() {
-                let (tx, rx) = mpsc::channel();
-                self.theme_import = Some(rx);
-                std::thread::spawn(move || {
-                    let path = crate::desktop::pick(crate::desktop::Pick::Open, "Choose a Rosorah theme (.toml)", "").unwrap_or_else(|e| {
-                        crate::capture_log::event(e.to_string());
-                        None
-                    });
-                    let _ = tx.send(path);
-                });
+                self.theme_import = Some(pick_in_background(crate::desktop::Pick::Open, "Choose a Rosorah theme (.toml)"));
             }
         });
         note(ui, "Themes are small text files anyone can make and share. Edit one in any text editor; Rosorah updates as you save.");
@@ -157,15 +149,7 @@ impl Studio {
                         let name = std::path::Path::new(&look.backdrop_image).file_name().map(|n| n.to_string_lossy().into_owned());
                         ui.label(name.unwrap_or_else(|| "No picture chosen".into()));
                         if ui.add_enabled(self.appearance_picker.is_none(), egui::Button::new("Choose picture…")).clicked() {
-                            let (tx, rx) = mpsc::channel();
-                            self.appearance_picker = Some(rx);
-                            std::thread::spawn(move || {
-                                let path = crate::desktop::pick(crate::desktop::Pick::Open, "Choose a background picture (PNG or JPEG)", "").unwrap_or_else(|e| {
-                                    crate::capture_log::event(e.to_string());
-                                    None
-                                });
-                                let _ = tx.send(path);
-                            });
+                            self.appearance_picker = Some(pick_in_background(crate::desktop::Pick::Open, "Choose a background picture (PNG or JPEG)"));
                         }
                     });
                     ui.horizontal(|ui| {

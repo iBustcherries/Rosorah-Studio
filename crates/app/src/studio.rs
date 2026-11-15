@@ -3,10 +3,9 @@ use auroracast_core::*;
 use auroracast_gpu::Compositor;
 use eframe::egui::{self, Color32, RichText, Vec2};
 use std::{
-    collections::VecDeque,
     path::PathBuf,
     sync::mpsc,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 /// Colors follow Settings > Look & feel (theme and see-through panels).
@@ -39,12 +38,6 @@ fn migrate_project(base: &std::path::Path) -> PathBuf {
         );
     }
     new
-}
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
 }
 fn platform_color(p: Platform) -> Color32 {
     let [r, g, b] = p.color();
@@ -233,6 +226,18 @@ const SOUND_HIDE_HINT: &str = "Takes it out of this panel; it's still heard on s
 const SOUND_DELETE_HINT: &str = "Removes this sound, so it's no longer heard on stream";
 const SOUND_KEPT_HINT: &str = "Rosorah needs this one. You can mute it or hide it instead.";
 /// A small copy of a layer's latest frame that fits in `w`×`h`, for previews.
+/// Opens a file or folder chooser on its own thread; the path arrives when the person picks one.
+pub(crate) fn pick_in_background(mode: crate::desktop::Pick, title: &'static str) -> mpsc::Receiver<Option<PathBuf>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let path = crate::desktop::pick(mode, title, "").unwrap_or_else(|e| {
+            crate::capture_log::event(e.to_string());
+            None
+        });
+        let _ = tx.send(path);
+    });
+    rx
+}
 fn preview_picture(frame: &rosorah_capture::Frame, w: u32, h: u32) -> Option<egui::ColorImage> {
     let (fw, fh) = (frame.width as usize, frame.height as usize);
     if fw == 0 || fh == 0 || frame.rgba.len() < fw * fh * 4 {
@@ -776,10 +781,7 @@ pub struct Studio {
     donation_save_due: Option<Instant>,
     donations: crate::donations_live::Hub,
     kofi: crate::kofi::Hub,
-    event_user: String,
-    event_text: String,
     active_alert: Option<(String, Instant)>,
-    activity: VecDeque<String>,
     message: String,
     /// A file or folder chooser that is open, the scene the pick is added to, and what it becomes.
     media_picker: Option<(Id, MediaPick, mpsc::Receiver<Option<PathBuf>>)>,
@@ -790,7 +792,6 @@ pub struct Studio {
     stream_config: crate::streaming::Config,
     stream_error: String,
     stream_details: String,
-    stream_saved: String,
     show_stream_keys: bool,
     /// Profile to start after this window closes.
     restart_profile: Option<String>,
@@ -1242,17 +1243,14 @@ impl Studio {
             automation_queue: Default::default(),
             chat_session: {
                 let mut session = alert_filters::ChatSession::default();
-                session.start(now_ms());
+                session.start(crate::activity::now());
                 session
             },
             was_streaming: false,
             donation_save_due: None,
             donations: crate::donations_live::Hub::new(),
             kofi: crate::kofi::Hub::new(),
-            event_user: "Moe".into(),
-            event_text: "!hello".into(),
             active_alert: None,
-            activity: VecDeque::new(),
             message: "Ready".into(),
             media_picker: None,
             video_aspects: Default::default(),
@@ -1262,7 +1260,6 @@ impl Studio {
             stream_config,
             stream_error,
             stream_details: String::new(),
-            stream_saved: String::new(),
             show_stream_keys: false,
             restart_profile: None,
             profile_name: String::new(),
@@ -1309,6 +1306,10 @@ impl Studio {
             self.project.preferences.manual_capture_sources.push(id);
         }
         self.changed();
+    }
+    /// Streaming or recording.
+    fn on_air(&self) -> bool {
+        self.live_stream.is_some() || self.live_recording.is_some()
     }
     fn changed(&mut self) {
         self.project.sync_every_scene(&mut self.every_scene_last);
@@ -1407,7 +1408,7 @@ impl Studio {
         ui.add_space(12.);
         let open = self.project_path.clone();
         let current = crate::profiles::list().into_iter().find(|n| crate::profiles::path(n) == open);
-        let busy = self.live_stream.is_some() || self.live_recording.is_some();
+        let busy = self.on_air();
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             if current.is_none() {
@@ -1580,7 +1581,7 @@ impl Studio {
                     ui.horizontal(|ui| {
                         ui.label(&entry.label);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let busy = self.live_stream.is_some() || self.live_recording.is_some();
+                            let busy = self.on_air();
                             if ui.add_enabled(!busy, egui::Button::new("Restore…")).on_disabled_hover_text("Stop streaming and recording first").clicked() {
                                 self.restore_confirm = Some(entry.path.clone());
                             }
@@ -1618,12 +1619,6 @@ impl Studio {
             self.external_import_ui(ui);
         });
         changed
-    }
-    fn log(&mut self, text: String) {
-        self.activity.push_back(text);
-        while self.activity.len() > 64 {
-            self.activity.pop_front();
-        }
     }
     fn header(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("header")
@@ -1793,7 +1788,7 @@ impl Studio {
         } else if ui.add(self.primary_button("Record")).on_hover_text("Records the main video to your computer").clicked() {
             self.start_recording();
         }
-        if self.live_stream.is_none() && self.live_recording.is_none() {
+        if !self.on_air() {
             ui.label(RichText::new("OFFLINE").size(11.).color(muted()));
         }
     }
@@ -1861,7 +1856,7 @@ impl Studio {
                 self.update_asked = false;
             }
         }
-        let live = self.live_stream.is_some() || self.live_recording.is_some();
+        let live = self.on_air();
         let workspace = &self.project.preferences.workspace;
         if let State::Available(release) = &state
             && workspace.update_popup
@@ -1943,7 +1938,7 @@ impl Studio {
                     self.naming_scene = Some((scene, name, false));
                 } else if self.project.canvas_scenes(canvas).len() < 2 {
                     self.tell("A video needs at least one scene.".into());
-                } else if self.live_stream.is_some() || self.live_recording.is_some() {
+                } else if self.on_air() {
                     self.tell("This scene is on air. Switch to another scene first.".into());
                 } else {
                     self.scene_dialog = Some((scene, name, true));
@@ -2355,7 +2350,7 @@ impl Studio {
                 ui.label("Add another canvas first.");
             }
         }); }
-        let on_air = self.project.canvases.iter().any(|c| c.scene == id) && (self.live_stream.is_some() || self.live_recording.is_some());
+        let on_air = self.project.canvases.iter().any(|c| c.scene == id) && self.on_air();
         if ui
             .add_enabled(
                 self.project.canvas_scenes(canvas).len() > 1 && !on_air,
@@ -2392,7 +2387,7 @@ impl Studio {
         let active = self.project.canvases[self.canvas].scene;
         let vertical_in_use = self.project.canvases.len() > 1 && (self.advanced() || self.project.preferences.workspace.vertical_video);
         let ids = self.project.canvas_scenes(canvas);
-        let live = self.live_stream.is_some() || self.live_recording.is_some();
+        let live = self.on_air();
         let animate = self.project.preferences.workspace.animations;
         let moved = sortable_rows(ui, egui::Id::new(("scene-rows", canvas)), ids.len(), 36., animate, |ui, p| {
             let id = ids[p];
@@ -2433,7 +2428,7 @@ impl Studio {
                     let typed = text.trim().chars().take(80).collect::<String>();
                     let cancelled = ui.input(|i| i.key_pressed(egui::Key::Escape));
                     self.naming_scene = None;
-                    if !cancelled && !typed.is_empty() && let Some(scene) = self.project.scenes.iter_mut().find(|s| s.id == id) {
+                    if !cancelled && !typed.is_empty() && let Some(scene) = self.project.scene_mut(id) {
                         scene.name = typed;
                         self.changed();
                     }
@@ -2534,7 +2529,7 @@ impl Studio {
                     if cfg!(windows) {
                         // The installer can't replace Rosorah's files while it runs, so Rosorah closes
                         // (saving as usual) once the installer has started.
-                        let busy = self.live_stream.is_some() || self.live_recording.is_some();
+                        let busy = self.on_air();
                         if ui.add_enabled(!busy, self.primary_button("Install now")).on_hover_text("Closes Rosorah and opens the installer").on_disabled_hover_text("Stop streaming and recording first").clicked() {
                             match std::process::Command::new(path).spawn() {
                                 Ok(_) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
@@ -2557,7 +2552,7 @@ impl Studio {
                 }
                 State::Installed(_) => {
                     note(ui, format!("Rosorah {} is installed. Restart to start using it.", release.version));
-                    let busy = self.live_stream.is_some() || self.live_recording.is_some();
+                    let busy = self.on_air();
                     if ui.add_enabled(!busy, self.primary_button("Restart now")).on_disabled_hover_text("Stop streaming and recording first").clicked() {
                         self.restart_after_update = true;
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
@@ -2598,7 +2593,7 @@ impl Studio {
     fn linux_install_buttons(&mut self, ui: &mut egui::Ui, release: &crate::updates::Release, path: &std::path::Path) {
         let command = if path.extension().is_some_and(|e| e == "deb") { "sudo apt install" } else { "sudo dnf install" };
         let command = format!("{command} \"{}\"", path.display());
-        let busy = self.live_stream.is_some() || self.live_recording.is_some();
+        let busy = self.on_air();
         ui.horizontal_wrapped(|ui| {
             if ui.add_enabled(!busy, self.primary_button("Install now")).on_hover_text("Installs it with your system's password prompt").on_disabled_hover_text("Stop streaming and recording first").clicked() {
                 self.updates.install(ui.ctx(), release.clone(), path.to_path_buf());
@@ -2693,15 +2688,7 @@ impl Studio {
                     }
                     ui.horizontal(|ui| {
                         if ui.add_enabled(self.announce_picker.is_none(), egui::Button::new("Choose image…")).clicked() {
-                            let (tx, rx) = mpsc::channel();
-                            self.announce_picker = Some(rx);
-                            std::thread::spawn(move || {
-                                let path = crate::desktop::pick(crate::desktop::Pick::Open, "Choose an announcement image (PNG or JPEG)", "").unwrap_or_else(|e| {
-                                    crate::capture_log::event(e.to_string());
-                                    None
-                                });
-                                let _ = tx.send(path);
-                            });
+                            self.announce_picker = Some(pick_in_background(crate::desktop::Pick::Open, "Choose an announcement image (PNG or JPEG)"));
                         }
                         if !a.image.is_empty() && ui.button("Remove").clicked() {
                             a.image.clear();
@@ -3144,7 +3131,7 @@ impl Studio {
             note(ui, self.captures.camera_status(id));
         }
         if let Some(name) = chosen
-            && let Some(source) = self.project.sources.iter_mut().find(|s| s.id == id)
+            && let Some(source) = self.project.source_mut(id)
         {
             if let SourceKind::Ndi(n) | SourceKind::Spout(n) = &mut source.kind {
                 n.sender = name.clone();
@@ -3369,7 +3356,7 @@ impl Studio {
                             self.layer = None;
                             self.deleted(format!("Deleted the scene “{name}”"));
                         }
-                    } else if let Some(s) = self.project.scenes.iter_mut().find(|s| s.id == id) {
+                    } else if let Some(s) = self.project.scene_mut(id) {
                         s.name = name.trim().chars().take(80).collect();
                     }
                     self.changed();
@@ -3793,16 +3780,8 @@ impl Studio {
         if self.media_picker.is_some() {
             return;
         }
-        let (tx, rx) = mpsc::channel();
-        self.media_picker = Some((scene, kind, rx));
         let mode = if kind == MediaPick::File { crate::desktop::Pick::Open } else { crate::desktop::Pick::Folder };
-        std::thread::spawn(move || {
-            let path = crate::desktop::pick(mode, title, "").unwrap_or_else(|e| {
-                crate::capture_log::event(e.to_string());
-                None
-            });
-            let _ = tx.send(path);
-        });
+        self.media_picker = Some((scene, kind, pick_in_background(mode, title)));
     }
     /// Adds a picked file as a layer: pictures as images, anything else (video, GIF, sound) as media.
     fn add_media_file(&mut self, scene: Id, path: PathBuf) {
@@ -4037,7 +4016,7 @@ impl Studio {
     /// Makes this scene's layers of `source` a full-width bar at the top or bottom of the video.
     fn stretch_widget_across(&mut self, source: Id, bottom: bool) {
         let scene = self.project.canvases[self.canvas].scene;
-        let Some(layers) = self.project.scenes.iter_mut().find(|s| s.id == scene).map(|s| &mut s.layers) else { return };
+        let Some(layers) = self.project.scene_mut(scene).map(|s| &mut s.layers) else { return };
         let mut stretched = Vec::new();
         for (index, layer) in layers.iter_mut().enumerate().filter(|(_, l)| l.source == source && !l.locked) {
             // Keep a bar that's already thin; otherwise about a tenth of the video's height.
@@ -4066,7 +4045,7 @@ impl Studio {
             })
             .collect();
         for (scene, ratio) in ratios {
-            let Some(scene) = self.project.scenes.iter_mut().find(|s| s.id == scene) else { continue };
+            let Some(scene) = self.project.scene_mut(scene) else { continue };
             for layer in scene.layers.iter_mut().filter(|l| l.source == source) {
                 let [x, y, w, _] = layer.rect;
                 let h = (w * ratio * 9. / 16.).min(1. - y);
@@ -4079,7 +4058,7 @@ impl Studio {
     fn folder_source_controls(&mut self, ui: &mut egui::Ui, id: Id) {
         let mut changed = false;
         let mut pick = false;
-        match self.project.sources.iter_mut().find(|s| s.id == id).map(|s| &mut s.kind) {
+        match self.project.source_mut(id).map(|s| &mut s.kind) {
             Some(SourceKind::Slideshow(show)) => {
                 let count = auroracast_core::folder_files(&show.folder, &auroracast_core::PICTURE_EXTENSIONS).len();
                 note(ui, format!("{} · {count} pictures", show.folder));
@@ -4098,11 +4077,7 @@ impl Studio {
         }
         // Pointing a slideshow at another folder; the answer is applied when it comes back.
         if pick && self.slideshow_folder.is_none() {
-            let (tx, rx) = mpsc::channel();
-            self.slideshow_folder = Some((id, rx));
-            std::thread::spawn(move || {
-                let _ = tx.send(crate::desktop::pick(crate::desktop::Pick::Folder, "Choose a folder of pictures", "").ok().flatten());
-            });
+            self.slideshow_folder = Some((id, pick_in_background(crate::desktop::Pick::Folder, "Choose a folder of pictures")));
         }
         if changed {
             self.changed();
@@ -4278,11 +4253,7 @@ impl Studio {
         let apply = ui.button("Apply browser settings").clicked();
         let mut next = draft.clone();
         if browse {
-            let (tx, rx) = mpsc::channel();
-            self.browser_picker = Some((id, rx));
-            std::thread::spawn(move || {
-                let _ = tx.send(crate::desktop::pick(crate::desktop::Pick::Open, "Choose an overlay (HTML file)", "").ok().flatten());
-            });
+            self.browser_picker = Some((id, pick_in_background(crate::desktop::Pick::Open, "Choose an overlay (HTML file)")));
         }
         if apply {
             if let Some(address) = crate::browser_source::address(&next.0) {
@@ -4295,7 +4266,7 @@ impl Studio {
             } else if let Err(e) = next.1.validate() {
                 self.message = e.to_string();
             } else {
-                if let Some(source) = self.project.sources.iter_mut().find(|s| s.id == id) {
+                if let Some(source) = self.project.source_mut(id) {
                     source.kind = SourceKind::Browser { url: next.0 };
                 }
                 self.project
@@ -4345,14 +4316,7 @@ impl Studio {
     }
     fn save_stream_settings(&mut self) -> bool {
         match self.stream_config.save_with_keyring(&crate::streaming::Config::path()) {
-            Ok(in_keyring) => {
-                self.stream_saved = if in_keyring {
-                    "Streaming settings saved; stream keys are in your system keyring".into()
-                } else {
-                    "Streaming settings saved on this computer (no system keyring found, so keys are in a private file)".into()
-                };
-                true
-            }
+            Ok(_) => true,
             Err(e) => {
                 self.stream_error = format!("Could not save streaming settings: {e:#}");
                 false
@@ -5106,7 +5070,7 @@ impl Studio {
                 self.audio.record(!audio.recording);
             }
             if !audio.saved.is_empty() { ui.label("Audio test folder").on_hover_text(&audio.saved); }
-            if ui.add_enabled(self.live_recording.is_none() && self.live_stream.is_none() && self.recorder.is_none() && !self.project.sources.iter().any(|s| matches!(s.kind, SourceKind::ScreenCapture)), egui::Button::new("Record synthetic video test")).clicked() { self.record_demo(); }
+            if ui.add_enabled(!self.on_air() && self.recorder.is_none() && !self.project.sources.iter().any(|s| matches!(s.kind, SourceKind::ScreenCapture)), egui::Button::new("Record synthetic video test")).clicked() { self.record_demo(); }
             note(ui, "Audio tests save six WAV tracks in your Music folder. Synthetic video tests are three seconds long.");
         });
         });
@@ -5361,7 +5325,7 @@ impl Studio {
                         self.message = e.to_string();
                     }
                     if next != saved {
-                        if let Some(source) = self.project.sources.iter_mut().find(|s| s.id == id) {
+                        if let Some(source) = self.project.source_mut(id) {
                             source.kind = SourceKind::VideoCamera(next);
                         }
                         changed = true;
@@ -5410,8 +5374,7 @@ impl Studio {
                         ui.label("Thumbnail (JPEG/PNG, up to 2 MiB)");
                         ui.text_edit_singleline(&mut account.draft.thumbnail);
                         if ui.add_enabled(self.thumbnail_picker.is_none(),egui::Button::new("Choose thumbnail…")).clicked(){
-                            let(tx,rx)=mpsc::channel();self.thumbnail_picker=Some(rx);
-                            std::thread::spawn(move||{let path=crate::desktop::pick(crate::desktop::Pick::Open,"Choose YouTube thumbnail","").unwrap_or_else(|e|{crate::capture_log::event(e.to_string());None});let _=tx.send(path);});
+                            self.thumbnail_picker=Some(pick_in_background(crate::desktop::Pick::Open,"Choose YouTube thumbnail"));
                         }
                         if let Some(texture)=&self.thumbnail_preview {ui.image((texture.id(),egui::vec2(ui.available_width().min(240.),ui.available_width().min(240.)*texture.size()[1] as f32/texture.size()[0] as f32)));}
                         if ui.add_enabled(!account.broadcast.is_empty()&&!account.draft.thumbnail.is_empty(),egui::Button::new("Upload thumbnail to selected broadcast")).clicked(){account.send(crate::accounts::Command::Thumbnail(account.draft.thumbnail.clone()));}
@@ -5918,7 +5881,7 @@ impl Studio {
         }
     }
     fn record_demo(&mut self) {
-        let folder = PathBuf::from(&self.record_folder).join(format!("test-{}", now_ms()));
+        let folder = PathBuf::from(&self.record_folder).join(format!("test-{}", crate::activity::now()));
         if let Err(e) = std::fs::create_dir_all(&folder).and_then(|_| {
             self.project
                 .save(&folder.join("project.json"))
@@ -7037,7 +7000,7 @@ impl Studio {
                     }
                 }
             });
-        let live = self.live_stream.is_some() || self.live_recording.is_some();
+        let live = self.on_air();
         egui::CentralPanel::default().show(ctx,|ui|{crate::appearance::glass(ui,egui::CornerRadius::ZERO);egui::ScrollArea::vertical().show(ui,|ui|{
             ui.add_space(16.);let mut changed=false;
             if matches!(self.settings, Settings::Accounts | Settings::Donations | Settings::Announcements) {
@@ -7270,7 +7233,7 @@ if changed{self.changed();}
                     kind: rule.event,
                     author: details.author.clone(),
                     text: details.message.clone(),
-                    at_ms: now_ms(),
+                    at_ms: crate::activity::now(),
                 };
                 if let Some(reason) = auroracast_core::check(&rule, &event) {
                     self.automation_editor.notice = format!("Wouldn't play: {reason}.");
@@ -7280,7 +7243,7 @@ if changed{self.changed();}
                 self.automation_editor.preview_open = true;
                 let actions = crate::automations::preview_actions(
                     auroracast_core::automation::actions(&rule.actions, &event),
-                    self.live_stream.is_none() && self.live_recording.is_none(),
+                    !self.on_air(),
                 );
                 if self.automation_queue.mode == crate::automations::Mode::Interrupt {
                     self.stop_alert_media();
@@ -7289,7 +7252,7 @@ if changed{self.changed();}
             }
             Command::Preview(source) => {
                 self.automation_editor.preview_open = true;
-                if self.live_stream.is_some() || self.live_recording.is_some() {
+                if self.on_air() {
                     self.automation_editor.notice =
                         "Media previews are blocked while streaming or recording.".into();
                     return;
@@ -7318,15 +7281,15 @@ if changed{self.changed();}
                     id: "manual".into(),
                     platform: rule.platform.unwrap_or(Platform::Twitch),
                     kind: rule.event,
-                    author: self.event_user.clone(),
-                    text: self.event_text.clone(),
-                    at_ms: now_ms(),
+                    author: "Moe".into(),
+                    text: "!hello".into(),
+                    at_ms: crate::activity::now(),
                 };
                 let mut actions = auroracast_core::automation::actions(&rule.actions, &event);
                 if test {
                     actions = crate::automations::preview_actions(
                         actions,
-                        self.live_stream.is_none() && self.live_recording.is_none(),
+                        !self.on_air(),
                     );
                 }
                 if self.automation_queue.mode == crate::automations::Mode::Interrupt {
@@ -7399,7 +7362,7 @@ if changed{self.changed();}
         }
     }
     fn shared_alert(&mut self,text:&str,seconds:u32,media:Option<Id>){
-        if let Some(id)=self.project.sources.iter().find(|s|matches!(&s.kind,SourceKind::Widget(w) if w.kind==widgets::Kind::AlertBox)).map(|s|s.id){
+        if let Some(id)=self.project.alert_box(){
             self.captures.widgets.target_alert(id,text,seconds,media,&Default::default());
         }else{
             self.automation_queue.log("Visual alert skipped: add Alerts from In this scene > + Add".into());
@@ -7444,7 +7407,7 @@ if changed{self.changed();}
             kind: EventKind::Timer,
             author: String::new(),
             text: String::new(),
-            at_ms: now_ms(),
+            at_ms: crate::activity::now(),
         };
         let actions: Vec<Action> = rule
             .actions
@@ -7503,7 +7466,7 @@ if changed{self.changed();}
                 Action::PlaySound{source}=>{self.captures.videos.trigger(*source);},
                 Action::SendChat{text,platforms,sender}=>{
                     for platform in platforms {
-                        let request=format!("automation-{}-{}",now_ms(),platform.name());
+                        let request=format!("automation-{}-{}",crate::activity::now(),platform.name());
                         // The bot posts into the streamer's channel; without a bot, the streamer posts.
                         let channel = match platform {
                             Platform::Twitch => self.accounts[0].user_id.clone(),
@@ -7553,14 +7516,12 @@ if changed{self.changed();}
                 }
                 Action::ShowAlert { template, seconds } => {
                     self.shared_alert(template, *seconds, None);
-                    self.log(format!("Preview alert: {template}"));
                 }
                 Action::SwitchScene { canvas, scene } => {
                     // Automations go live directly, Studio Mode or not.
                     self.studio_taking = true;
                     self.request_scene(*canvas, *scene);
                     self.studio_taking = false;
-                    self.log("Scene switched".into());
                 }
             }
         }
@@ -7795,7 +7756,7 @@ impl eframe::App for Studio {
                 self.automation_command(crate::automations::Command::Run(id));
             }
         }
-        let scheduled = self.automation_queue.tick_media(&self.project, |id| {
+        let scheduled = self.automation_queue.tick_media(|id| {
             (
                 self.captures.running(id)
                     || self.captures.videos.queued.get(&id).is_some_and(|n| *n > 0),
@@ -7807,12 +7768,12 @@ impl eframe::App for Studio {
             let event = Event {
                 facts: item.facts,
                 reward_id: item.reward_id,
-                id: format!("replay-{}", now_ms()),
+                id: format!("replay-{}", crate::activity::now()),
                 platform: item.platform,
                 kind: item.kind,
                 author: item.author,
                 text: item.text,
-                at_ms: now_ms(),
+                at_ms: crate::activity::now(),
             };
             self.dispatch_automations(&event, false, true);
         }
@@ -7830,7 +7791,7 @@ impl eframe::App for Studio {
             let id = *id;
             self.slideshow_folder = None;
             if let Some(path) = path
-                && let Some(Source { kind: SourceKind::Slideshow(show), .. }) = self.project.sources.iter_mut().find(|s| s.id == id)
+                && let Some(Source { kind: SourceKind::Slideshow(show), .. }) = self.project.source_mut(id)
             {
                 show.folder = path.display().to_string();
                 self.changed();
@@ -7853,7 +7814,7 @@ impl eframe::App for Studio {
             let (scene, index, lut) = (*scene, *index, *lut);
             self.look_picker = None;
             if let Some(path) = path
-                && let Some(layer) = self.project.scenes.iter_mut().find(|s| s.id == scene).and_then(|s| s.layers.get_mut(index))
+                && let Some(layer) = self.project.scene_mut(scene).and_then(|s| s.layers.get_mut(index))
             {
                 let path = path.display().to_string();
                 if lut { layer.look.lut = path } else { layer.look.mask = path }
@@ -8132,7 +8093,7 @@ impl eframe::App for Studio {
 
         let streaming = self.live_stream.is_some();
         if streaming && !self.was_streaming {
-            self.chat_session.start(now_ms());
+            self.chat_session.start(crate::activity::now());
             self.captures.widgets.start_stream();
         }
         self.was_streaming = streaming;
@@ -8207,7 +8168,7 @@ impl eframe::App for Studio {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
         if ctx.input(|i| i.viewport().close_requested())
-            && (self.live_stream.is_some() || self.live_recording.is_some())
+            && self.on_air()
         {
             if let Some(stream) = &self.live_stream {
                 stream.stop();
@@ -8220,7 +8181,7 @@ impl eframe::App for Studio {
         }
         self.streaming_tick(ctx);
         self.recording_tick(ctx);
-        if self.closing && self.live_stream.is_none() && self.live_recording.is_none() {
+        if self.closing && !self.on_air() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         let canvas = &self.project.canvases[0];
@@ -8721,7 +8682,7 @@ mod migration_tests {
         let base = std::env::temp_dir().join(format!(
             "rosorah-migration-{}-{}",
             std::process::id(),
-            now_ms()
+            crate::activity::now()
         ));
         let old = base.join("auroracast/project.json");
         std::fs::create_dir_all(old.parent().unwrap()).unwrap();

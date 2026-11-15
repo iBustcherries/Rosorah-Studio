@@ -219,19 +219,12 @@ impl Studio {
         ui.horizontal_wrapped(|ui| {
             ui.label(name.unwrap_or_else(|| if stinger { "No video chosen".into() } else { "No picture chosen".into() }));
             if ui.add_enabled(self.transition_picker.is_none(), egui::Button::new(if stinger { "Choose video…" } else { "Choose picture…" })).clicked() {
-                let (tx, rx) = mpsc::channel();
-                self.transition_picker = Some((stinger, rx));
-                std::thread::spawn(move || {
-                    let path = crate::desktop::pick(crate::desktop::Pick::Open, if stinger { "Choose a stinger video" } else { "Choose a transition picture" }, "").unwrap_or_else(|e| {
-                        crate::capture_log::event(e.to_string());
-                        None
-                    });
-                    let _ = tx.send(path);
-                });
+                let title = if stinger { "Choose a stinger video" } else { "Choose a transition picture" };
+                self.transition_picker = Some((stinger, pick_in_background(crate::desktop::Pick::Open, title)));
             }
         });
         if let Some(id) = current
-            && let Some(Source { kind: SourceKind::VideoFile(v), .. }) = self.project.sources.iter_mut().find(|s| s.id == id)
+            && let Some(Source { kind: SourceKind::VideoFile(v), .. }) = self.project.source_mut(id)
         {
             let mut changed = false;
             ui.horizontal(|ui| {

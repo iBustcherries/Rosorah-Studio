@@ -23,7 +23,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -186,10 +186,6 @@ pub enum Event {
     /// The other channels in Twitch's shared chat with this one (login, display name); empty when none.
     SharedChat(Vec<(String, String)>),
     Emotes(std::result::Result<Vec<crate::chat_render::Emote>, String>),
-    #[cfg(test)]
-    Delete(String),
-    #[cfg(test)]
-    Clear(String),
     Failed(String),
 }
 pub struct Account {
@@ -486,10 +482,6 @@ impl Account {
                     self.emote_note.clear();
                 }
                 Event::Emotes(Err(note)) => self.emote_note = note,
-                #[cfg(test)]
-                Event::Delete(id) => feed.remove(self.platform, &id),
-                #[cfg(test)]
-                Event::Clear(author) => feed.clear_author(self.platform, &author),
                 Event::Failed(s) => {
                     self.status = s;
                     self.connected = false;
@@ -507,12 +499,7 @@ impl Drop for Account {
         self.cancel.store(true, Ordering::Relaxed);
     }
 }
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
+use crate::activity::now;
 fn wait(cancel: &AtomicBool, d: Duration) -> bool {
     let end = Instant::now() + d;
     while Instant::now() < end {
@@ -623,6 +610,10 @@ fn transient(error: &anyhow::Error) -> bool {
             .any(|s| error.chain().any(|e| e.to_string().contains(s)))
 }
 /// The platform rejected the saved sign-in itself (revoked, expired or replaced).
+/// Whether the platform refused the request (the token or its access isn't accepted).
+fn forbidden(error: &anyhow::Error) -> bool {
+    ["HTTP 401", "HTTP 403"].iter().any(|s| error.to_string().contains(s))
+}
 fn revoked(error: &anyhow::Error) -> bool {
     ["HTTP 400", "HTTP 401"].iter().any(|s| error.to_string().contains(s))
 }
@@ -792,7 +783,7 @@ fn run(
             Ok(Command::MakePublic) => session.want_public(),
             Ok(Command::Emotes(_)) if platform == Platform::Twitch => {
                 let list = services::twitch_emotes(&client, &config, &token, session.user_id()).map_err(|e| {
-                    if e.to_string().contains("HTTP 401") || e.to_string().contains("HTTP 403") {
+                    if forbidden(&e) {
                         "Reconnect Twitch in Settings > Accounts once to show your emotes here.".to_string()
                     } else {
                         format!("Couldn't load your Twitch emotes: {e}")

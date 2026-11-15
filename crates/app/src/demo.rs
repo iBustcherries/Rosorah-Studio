@@ -74,13 +74,13 @@ pub fn project(p: &mut Project) -> Id {
     let add = |p: &mut Project, name: &str, kind: SourceKind, rect: [f32; 4]| {
         let id = p.id();
         p.sources.push(Source { id, name: name.into(), kind });
-        if let Some(s) = p.scenes.iter_mut().find(|s| s.id == scene) {
+        if let Some(s) = p.scene_mut(scene) {
             s.layers.push(Layer { crop: [0.; 4], frame: Default::default(), look: Default::default(), group: 0, source: id, rect, visible: true, locked: false, opacity: 1. });
         }
         id
     };
     // Only the sample layers show.
-    if let Some(s) = p.scenes.iter_mut().find(|s| s.id == scene) {
+    if let Some(s) = p.scene_mut(scene) {
         for l in &mut s.layers {
             l.visible = false;
         }

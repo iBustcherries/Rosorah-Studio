@@ -718,10 +718,7 @@ impl BrowserChat {
                             if v["kind"] == "activity" {
                                 text = format!("★ {text}");
                             }
-                            let received_ms = std::time::SystemTime::now()
-                                .duration_since(std::time::UNIX_EPOCH)
-                                .unwrap_or_default()
-                                .as_millis() as u64;
+                            let received_ms = crate::activity::now();
                             if platform == Platform::YouTube
                                 && !self.youtube_owner.is_empty()
                                 && v["source"].as_str() == Some(self.youtube.as_str())

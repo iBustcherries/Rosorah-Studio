@@ -3,8 +3,6 @@ mod broadcast;
 use super::*;
 pub use broadcast::Draft;
 pub(super) use broadcast::thumbnail_bytes;
-#[cfg(test)]
-use std::collections::HashMap;
 const YT: &str = "https://www.googleapis.com/youtube/v3/";
 const TW: &str = "https://api.twitch.tv/helix/";
 
@@ -126,7 +124,7 @@ fn choose_broadcast(response: &Value, current: &str) -> String {
 }
 /// Moderation scopes were added after release; older sign-ins lack them until reconnected.
 fn twitch_permission(e: anyhow::Error) -> anyhow::Error {
-    if e.to_string().contains("HTTP 401") || e.to_string().contains("HTTP 403") {
+    if forbidden(&e) {
         anyhow::anyhow!("{e} Sign out of Twitch and connect again to allow moderation.")
     } else {
         e
@@ -921,92 +919,8 @@ pub(super) fn updated_video(item: &Value, title: &str, category: &str) -> Result
     Ok(j!({"id":id,"snippet":snippet}))
 }
 #[cfg(test)]
-fn unescape(s: &str) -> String {
-    let mut out = String::new();
-    let mut chars = s.chars();
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            if let Some(c) = chars.next() {
-                out.push(match c {
-                    's' => ' ',
-                    ':' => ';',
-                    'r' => '\r',
-                    'n' => '\n',
-                    other => other,
-                });
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-#[cfg(test)]
-fn parse_irc(line: &str) -> Option<Event> {
-    let (tag_string, rest) = line.strip_prefix('@')?.split_once(' ')?;
-    let tags: HashMap<_, _> = tag_string
-        .split(';')
-        .filter_map(|s| s.split_once('='))
-        .collect();
-    let (_, command) = rest.split_once(' ')?;
-    if command.starts_with("CLEARMSG ") {
-        return Some(Event::Delete(tags.get("target-msg-id")?.to_string()));
-    }
-    if command.starts_with("CLEARCHAT ") {
-        return Some(Event::Clear(
-            command
-                .split_once(" :")
-                .map(|(_, s)| s)
-                .unwrap_or("")
-                .into(),
-        ));
-    }
-    if !command.starts_with("PRIVMSG ") {
-        return None;
-    }
-    Some(Event::Chat(ChatMessage {
-        metadata: auroracast_core::alert_filters::ChatMetadata {
-            moderator: tags.get("mod").copied() == Some("1")
-                || tags
-                    .get("badges")
-                    .is_some_and(|s| s.contains("broadcaster/")),
-            subscriber: tags.get("subscriber").copied() == Some("1"),
-            user_id: tags.get("user-id").copied().unwrap_or("").into(),
-            first_ever: tags.get("first-msg").copied() == Some("1"),
-            historical: false,
-            ..Default::default()
-        },
-        platform: Platform::Twitch,
-        id: tags.get("id")?.to_string(),
-        author: unescape(tags.get("display-name").copied().unwrap_or("Twitch")),
-        text: command.split_once(" :")?.1.into(),
-        received_ms: tags
-            .get("tmi-sent-ts")
-            .and_then(|s| s.parse().ok())
-            .unwrap_or_else(now),
-        demo: false,
-    }))
-}
-#[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn parse_chat_and_moderation() {
-        let Event::Chat(m)=parse_irc("@id=123;display-name=Jane\\sDoe;tmi-sent-ts=42 :jane!jane@host PRIVMSG #channel :hello : world").unwrap() else{panic!()};
-        assert_eq!(
-            (
-                m.id.as_str(),
-                m.author.as_str(),
-                m.text.as_str(),
-                m.received_ms
-            ),
-            ("123", "Jane Doe", "hello : world", 42)
-        );
-        assert!(
-            matches!(parse_irc("@target-msg-id=123 :tmi.twitch.tv CLEARMSG #channel :hello"),Some(Event::Delete(id)) if id=="123")
-        );
-        assert!(parse_irc("PING :tmi.twitch.tv").is_none());
-    }
     #[test]
     fn title_update_preserves_existing_editable_snippet() {
         let item = j!({"id":"video","snippet":{"title":"old","categoryId":"1","description":"keep","tags":["a"],"defaultLanguage":"en","thumbnails":{"default":{}},"channelId":"owner"}});

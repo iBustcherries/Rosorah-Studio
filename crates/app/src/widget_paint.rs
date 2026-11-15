@@ -1,19 +1,5 @@
 // Native widget design primitives. No browser or per-frame image decoding.
 impl Paint {
-    fn soft_rect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, c: [u8; 4]) {
-        if w <= 0. || h <= 0. {
-            return;
-        }
-        let r = r.min(w / 2.).min(h / 2.).max(0.);
-        for py in (y.floor() as i32).max(0)..((y + h).ceil() as i32).min(self.height as i32) {
-            for px in (x.floor() as i32).max(0)..((x + w).ceil() as i32).min(self.width as i32) {
-                let dx = (px as f32 + 0.5 - x - w / 2.).abs() - w / 2. + r;
-                let dy = (py as f32 + 0.5 - y - h / 2.).abs() - h / 2. + r;
-                let distance = dx.max(0.).hypot(dy.max(0.)) + dx.max(dy).min(0.) - r;
-                self.blend(px, py, c, (0.5 - distance).clamp(0., 1.));
-            }
-        }
-    }
     /// One line in a specific font, shortened with "…" to fit `width`.
     #[allow(clippy::too_many_arguments)]
     fn line_font(
@@ -81,7 +67,7 @@ fn wrap_lines(text: &str, f: &FontArc, size: f32, width: f32) -> Vec<String> {
 fn text_card(s: &Settings, text: &str) -> Frame {
     let (width, height) = (s.layout_width.clamp(64, 3840), s.layout_height.clamp(32, 2160));
     let mut p = Paint { pixels: vec![0; (width * height * 4) as usize], width, height };
-    let f = font_or(&s.text_font, FontFace::Sans);
+    let f = font_or(&s.text_font);
     let pad = 12. + s.outline_width.min(24) as f32;
     let (box_w, box_h) = (width as f32 - pad * 2., height as f32 - pad * 2.);
     // 0 px fits the largest size whose wrapped lines fill the box.
@@ -100,7 +86,7 @@ fn text_card(s: &Settings, text: &str) -> Frame {
         s.font_size as f32
     };
     if s.background[3] > 0 {
-        p.soft_rect(0., 0., width as f32, height as f32, s.radius as f32, s.background);
+        p.fill_rr(0., 0., width as f32, height as f32, s.radius as f32, s.background, s.background);
     }
     let scaled = f.as_scaled(PxScale::from(size));
     let measure = |t: &str| t.chars().map(|c| scaled.h_advance(scaled.glyph_id(c))).sum::<f32>();
@@ -231,7 +217,7 @@ mod design_tests {
         assert!(covered(&plain) > 1000);
         s.outline_width = 6;
         assert!(covered(&text_card(&s, &s.content)) > covered(&plain));
-        let f = font(FontFace::Sans);
+        let f = sans();
         assert!(wrap_lines("one two three four", f, 40., 120.).len() >= 2);
         assert_eq!(wrap_lines("", f, 40., 120.), [""]);
         let empty = Settings { kind: Kind::Text, background: [0; 4], ..Default::default() };

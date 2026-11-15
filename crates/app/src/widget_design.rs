@@ -60,7 +60,7 @@ fn family_font(family: Family, weight: u16) -> FontArc {
                     f.set_variation(b"wght", f32::from(weight));
                     FontArc::new(f)
                 }
-                Err(_) => font(FontFace::Sans).clone(),
+                Err(_) => sans().clone(),
             }
         })
         .clone()
@@ -2929,7 +2929,7 @@ fn polished_info(s: &Settings, text: &str, elapsed: f32) -> Frame {
         return p.finish();
     }
     let list = matches!(s.kind, Kind::EventTicker | Kind::Schedule | Kind::Checklist | Kind::Poll);
-    let area = l.panel(&mut p, if s.kind == Kind::AlertBox { "" } else { title_of(s) }, list);
+    let area = l.panel(&mut p, title_of(s), list);
     let fg = if l.retro_window() { l.field_fg } else { l.fg };
     let sec = if l.retro_window() { fade(l.field_fg, 0.65) } else { l.sec };
     let body = body_of(s, text);
@@ -3062,21 +3062,19 @@ fn polished_info(s: &Settings, text: &str, elapsed: f32) -> Frame {
             }
         }
         _ => {
-            // One statement: shoutouts, the latest supporter, announcements, alerts.
-            let center = s.kind == Kind::AlertBox;
+            // One statement: shoutouts, the latest supporter, announcements.
             let big = (size * 1.25).min(area.h * 0.42);
-            let mut lines = l.wrap(Role::Title, body, area.w - if center { 0. } else { 16. }, big);
+            let mut lines = l.wrap(Role::Title, body, area.w - 16., big);
             lines.truncate(((area.h / (big * 1.25)).floor() as usize).max(1));
             let block = lines.len() as f32 * big * 1.22;
             let mut y = area.y + (area.h - block) / 2. + big * 0.9;
-            if !center && !matches!(l.theme, Theme::Windows98 | Theme::WindowsXP | Theme::Terminal | Theme::Led | Theme::Pixel) {
+            if !matches!(l.theme, Theme::Windows98 | Theme::WindowsXP | Theme::Terminal | Theme::Led | Theme::Pixel) {
                 p.fill_rr(area.x, area.y + (area.h - block) / 2., 4., block, 2., lighten(l.accent, 0.2), l.accent);
             }
-            let x = if center || matches!(l.theme, Theme::Windows98 | Theme::WindowsXP | Theme::Terminal | Theme::Led | Theme::Pixel) { area.x } else { area.x + 18. };
+            let x = if matches!(l.theme, Theme::Windows98 | Theme::WindowsXP | Theme::Terminal | Theme::Led | Theme::Pixel) { area.x } else { area.x + 18. };
             for line in &lines {
                 let a = Area { x, w: area.right() - x, ..area };
-                let w = l.rich_width(Role::Title, line, big).min(a.w);
-                l.rich(&mut p, Role::Title, line, a.x + if center { (a.w - w) / 2. } else { 0. }, y, big, fg, a.w, 0);
+                l.rich(&mut p, Role::Title, line, a.x, y, big, fg, a.w, 0);
                 y += big * 1.22;
             }
         }

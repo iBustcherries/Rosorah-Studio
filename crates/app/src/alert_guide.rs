@@ -64,18 +64,18 @@ impl Guide {
   for path in [&self.media,&self.sound]{if !path.is_empty()&&!std::path::Path::new(path).is_file(){return Err(format!("Locate the missing file: {path}"));}}
   if self.chat_enabled&&(self.chat.trim().is_empty()||self.chat.chars().count()>500){return Err("Chat messages must contain 1–500 characters.".into());}
   let canvas=p.canvases.get(self.canvas).ok_or("Choose a canvas")?.clone();
-  let existing=p.sources.iter().find(|s|matches!(&s.kind,SourceKind::Widget(w) if w.kind==Kind::AlertBox)).map(|s|s.id);
+  let existing=p.alert_box();
   let box_id=if let Some(id)=existing {
-    if let Some(source)=p.sources.iter_mut().find(|s|s.id==id)&&let SourceKind::Widget(settings)=&mut source.kind{settings.alert_layout=self.layout;}
+    if let Some(source)=p.source_mut(id)&&let SourceKind::Widget(settings)=&mut source.kind{settings.alert_layout=self.layout;}
     id
   }else{
     let id=p.id();// 16:9 by default, so 16:9 media fills it and 4:3 media fits top to bottom without stretching.
     let mut settings=Settings{kind:Kind::AlertBox,label:"Alerts".into(),alert_layout:self.layout,automation_only:true,layout_width:960,layout_height:540,..Default::default()};settings.platforms.push(Platform::Donations);
     p.sources.push(Source{id,name:"Alerts".into(),kind:SourceKind::Widget(settings)});
-    if let Some(s)=p.scenes.iter_mut().find(|s|s.id==canvas.scene){s.layers.push(Layer{ frame: Default::default(), look: Default::default(),source:id,rect:alert_box_rect(&canvas),visible:true,locked:false,opacity:1.,crop:[0.;4],group:0});}
+    if let Some(s)=p.scene_mut(canvas.scene){s.layers.push(Layer{ frame: Default::default(), look: Default::default(),source:id,rect:alert_box_rect(&canvas),visible:true,locked:false,opacity:1.,crop:[0.;4],group:0});}
     id
   };
-  if let Some(scene)=p.scenes.iter_mut().find(|s|s.id==canvas.scene) {
+  if let Some(scene)=p.scene_mut(canvas.scene) {
    if let Some(layer)=scene.layers.iter_mut().find(|l|l.source==box_id){layer.visible=true;}else{scene.layers.push(Layer{ frame: Default::default(), look: Default::default(),source:box_id,rect:alert_box_rect(&canvas),visible:true,locked:false,opacity:1.,crop:[0.;4],group:0});}
   }
   let mut add=|path:&str,sound:bool|->Option<Id>{if path.is_empty(){return None;}let id=p.id();p.sources.push(Source{id,name:format!("{} · {}",self.name,if sound{"Sound"}else{"Media"}),kind:SourceKind::VideoFile(VideoSettings{path:path.into(),gain:self.gain,audio:sound||self.sound.is_empty(),looped:false,automation_only:true,duration_secs:self.seconds,canvases:vec![canvas.id],..Default::default()})});

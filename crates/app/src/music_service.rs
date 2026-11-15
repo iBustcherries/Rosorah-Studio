@@ -65,20 +65,19 @@ pub fn music_page(title: &str) -> Option<&'static str> {
 /// The music service behind a media session, if it is one. `names` are the player's
 /// identifiers (bus name, app id, display name); `urls` are any page or artwork URLs.
 pub fn service(names: &[&str], urls: &[&str], title: &str, artist: &str, album: &str) -> Option<&'static str> {
-    let names = names.join(" ").to_lowercase();
+    let names = names.join(" ");
     let urls = urls.join(" ").to_lowercase();
     if let Some((_, name)) = SITES.iter().find(|(site, _)| urls.contains(site)) {
         return Some(name);
     }
     // Electron apps such as tidal-hifi publish as Chromium, so app names come first.
-    if let Some((_, name)) = APPS.iter().find(|(app, _)| names.contains(app)) {
+    if let Some(name) = music_app(&names) {
         return Some(name);
     }
-    if !BROWSERS.iter().any(|b| names.contains(b)) {
+    if !browser(&names) {
         return None;
     }
-    let lower = title.trim().to_lowercase();
-    if let Some((_, name)) = TITLES.iter().find(|(end, _)| lower.ends_with(end)) {
+    if let Some(name) = music_page(title) {
         return Some(name);
     }
     // Browsers usually hide which site is playing. The music services above all send

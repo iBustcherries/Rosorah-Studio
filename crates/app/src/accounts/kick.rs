@@ -67,7 +67,7 @@ fn moderate(client: &Client, token: &Token, channel: u64, events: &kick_events::
         let id = events.message_id(&m.author, &m.text).context(
             "Rosorah hasn't received this message's Kick ID. Only messages sent while Kick activity is connected can be deleted")?;
         json(client.delete(format!("{API}/chat/{id}")).bearer_auth(&token.access)).map_err(|e| {
-            if e.to_string().contains("HTTP 401") || e.to_string().contains("HTTP 403") {
+            if forbidden(&e) {
                 anyhow::anyhow!("{e} Enable the moderation:chat_message:manage permission for your Kick app, then sign out of Kick and connect again.")
             } else {
                 e
@@ -94,7 +94,7 @@ fn moderate(client: &Client, token: &Token, channel: u64, events: &kick_events::
         client.post(format!("{API}/moderation/bans"))
     };
     json(request.bearer_auth(&token.access).json(&body)).map_err(|e| {
-        if e.to_string().contains("HTTP 401") || e.to_string().contains("HTTP 403") {
+        if forbidden(&e) {
             anyhow::anyhow!("{e} Enable the moderation:ban permission for your Kick app, then sign out of Kick and connect again.")
         } else {
             e
