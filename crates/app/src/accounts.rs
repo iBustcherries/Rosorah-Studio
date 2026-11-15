@@ -160,10 +160,14 @@ pub enum Command {
     Live(bool),
     /// List the emotes this account can use in chat (Kick needs the channel name).
     Emotes(String),
-    /// YouTube, just before Rosorah starts streaming: make this broadcast, with its visibility, and
-    /// make it the only upcoming one on its stream key so it's the one that goes live. Answered
+    /// YouTube, just before Rosorah starts streaming: make this broadcast, with its visibility (or
+    /// put these details on the scheduled one given), and make it the only upcoming one on its stream key so it's the one that goes live. Answered
     /// with Ready.
-    GoLive(Draft),
+    GoLive(Draft, Option<String>),
+    /// YouTube: fill the form from this scheduled broadcast (answered with Loaded).
+    Load(String),
+    /// YouTube: put the form's details on this scheduled broadcast now.
+    SaveScheduled(String, Draft),
 }
 pub enum Event {
     Moderated(String),
@@ -187,6 +191,10 @@ pub enum Event {
     Categories(Vec<Choice>),
     /// YouTube: the last stream's title, category and description, to start the next one from.
     Previous(String, String, String),
+    /// YouTube: the scheduled broadcasts you can go live on.
+    Upcoming(Vec<Choice>),
+    /// YouTube: a scheduled broadcast's details, for the form.
+    Loaded(String, Draft),
     Chat(ChatMessage),
     /// People watching now; None while the channel isn't live.
     Viewers(Option<u64>),
@@ -213,6 +221,13 @@ pub struct Account {
     pub keys_sent: Option<(String, String)>,
     /// YouTube: the thumbnail last uploaded to the selected broadcast.
     pub thumbnail_sent: String,
+    /// YouTube: the scheduled broadcasts you can go live on.
+    pub upcoming: Vec<Choice>,
+    /// YouTube: going live on a scheduled broadcast (its id; empty until one is picked) rather
+    /// than making a new one. None when the box is unticked.
+    pub scheduled: Option<String>,
+    /// YouTube: your own form, kept while a scheduled broadcast's details are in it.
+    pub own_draft: Option<Draft>,
     /// YouTube: the answer to GoLive, until Studio takes it.
     pub ready: Option<std::result::Result<(), String>>,
     pub category_query: String,
@@ -261,6 +276,9 @@ impl Account {
             description: String::new(),
             keys_sent: None,
             thumbnail_sent: String::new(),
+            upcoming: Vec::new(),
+            scheduled: None,
+            own_draft: None,
             ready: None,
             category_query: String::new(),
             categories: vec![],
@@ -432,7 +450,7 @@ impl Account {
     pub fn send(&mut self, command: Command) {
         let operation = matches!(
             command,
-            Command::Thumbnail(_)
+            Command::Thumbnail(_) | Command::SaveScheduled(..)
         );
         if operation && self.operation_busy {
             return;
@@ -490,6 +508,25 @@ impl Account {
                     self.description = description;
                 }
                 Event::Categories(v) => self.categories = v,
+                Event::Upcoming(v) => {
+                    // Once the scheduled broadcast has been streamed (or is gone), the form is yours again.
+                    if let Some(id) = self.scheduled.clone()
+                        && !id.is_empty()
+                        && id != self.broadcast
+                        && !v.iter().any(|c| c.id == id)
+                    {
+                        self.scheduled = None;
+                        if let Some(own) = self.own_draft.take() {
+                            self.draft = own;
+                        }
+                    }
+                    self.upcoming = v;
+                }
+                Event::Loaded(id, draft) => {
+                    if self.scheduled.as_deref() == Some(id.as_str()) {
+                        self.draft = crate::accounts::Draft { stream: self.draft.stream.clone(), ..draft };
+                    }
+                }
                 Event::Previous(title, category, description) => {
                     // Only fills in an empty form; a saved one is kept.
                     if self.draft.title.trim().is_empty() {
@@ -821,7 +858,7 @@ fn run(
             Ok(command) => {
                 let operation = matches!(
                     command,
-                    Command::Thumbnail(_)
+                    Command::Thumbnail(_) | Command::SaveScheduled(..)
                 );
                 if matches!(command, Command::Reconnect) {
                     events.reset();

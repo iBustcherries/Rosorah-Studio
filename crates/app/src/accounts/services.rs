@@ -3,6 +3,7 @@ mod broadcast;
 use super::*;
 pub use broadcast::Draft;
 pub(super) use broadcast::thumbnail_bytes;
+use broadcast::scheduled;
 use broadcast::stream_with_key;
 const YT: &str = "https://www.googleapis.com/youtube/v3/";
 const TW: &str = "https://api.twitch.tv/helix/";
@@ -485,6 +486,7 @@ impl Session {
             items.retain(|b| b["contentDetails"]["boundStreamId"].as_str() != Some(self.portrait_stream.as_str()));
         }
         let v = &v;
+        let _ = tx.send(Event::Upcoming(scheduled(v)));
         let selected = choose_broadcast(v, &self.broadcast);
         if selected.is_empty() {
             self.broadcast.clear();
@@ -606,9 +608,21 @@ impl Session {
                 self.reset_chat();
                 let _ = tx.try_send(Event::Status("Reconnecting Twitch activity…".into()));
             }
-            Command::GoLive(draft) => {
-                let result = self.create_broadcast(&draft, client, token, tx).and_then(|()| self.claim_stream_keys(client, token, tx));
+            Command::GoLive(draft, scheduled) => {
+                let result = match scheduled {
+                    Some(id) => self.go_live_scheduled(&id, &draft, client, token, tx),
+                    None => self.create_broadcast(&draft, client, token, tx),
+                }
+                .and_then(|()| self.claim_stream_keys(client, token, tx));
                 let _ = tx.send(Event::Ready(result.map_err(|e| e.to_string())));
+            }
+            Command::Load(id) => {
+                let draft = self.load_scheduled(&id, client, token)?;
+                let _ = tx.send(Event::Loaded(id, draft));
+            }
+            Command::SaveScheduled(id, draft) => {
+                self.apply_scheduled(&id, &draft, client, token)?;
+                let _ = tx.send(Event::Status("Saved to your scheduled broadcast".into()));
             }
             Command::Thumbnail(path) => {
                 ensure!(!self.broadcast.is_empty(), "Select a broadcast first");

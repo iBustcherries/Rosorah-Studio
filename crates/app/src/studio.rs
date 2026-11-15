@@ -246,6 +246,42 @@ const YOUTUBE_FIELD: f32 = 320.;
 fn youtube_broadcast(ui: &mut egui::Ui, account: &mut crate::accounts::Account, live: bool, saved: &mut Option<crate::accounts::Draft>, picker: &mut Option<mpsc::Receiver<Option<PathBuf>>>, preview: Option<&egui::TextureHandle>) {
     use crate::accounts::Command;
     let live = live && !account.broadcast.is_empty();
+    // A scheduled broadcast's details replace the form until the box is unticked.
+    if !live {
+        let mut on = account.scheduled.is_some();
+        if ui.checkbox(&mut on, "Go live on a scheduled broadcast").changed() {
+            if on {
+                account.scheduled = Some(String::new());
+                account.own_draft = Some(account.draft.clone());
+            } else {
+                account.scheduled = None;
+                if let Some(own) = account.own_draft.take() {
+                    account.draft = own;
+                }
+            }
+        }
+        if let Some(current) = account.scheduled.clone() {
+            if account.upcoming.is_empty() {
+                ui.small("You have no upcoming scheduled broadcasts on YouTube.");
+            } else {
+                let name = account.upcoming.iter().find(|c| c.id == current).map_or("Choose a scheduled broadcast", |c| c.name.as_str()).to_owned();
+                let mut picked = None;
+                egui::ComboBox::from_id_salt("scheduled_broadcast").width(YOUTUBE_FIELD).selected_text(name).show_ui(ui, |ui| {
+                    for c in &account.upcoming {
+                        if ui.selectable_label(c.id == current, &c.name).clicked() {
+                            picked = Some(c.id.clone());
+                        }
+                    }
+                });
+                if let Some(id) = picked.filter(|id| *id != current) {
+                    account.scheduled = Some(id.clone());
+                    account.thumbnail_sent.clear();
+                    account.send(Command::Load(id));
+                }
+            }
+        }
+    }
+    let scheduled = account.scheduled.clone().filter(|id| !id.is_empty());
     let draft = &mut account.draft;
     ui.label("Title");
     ui.add(egui::TextEdit::singleline(&mut draft.title).char_limit(100).desired_width(YOUTUBE_FIELD));
@@ -301,6 +337,18 @@ fn youtube_broadcast(ui: &mut egui::Ui, account: &mut crate::accounts::Account, 
             }
         }
         ui.hyperlink_to("Open on YouTube", format!("https://www.youtube.com/watch?v={}", account.broadcast));
+    } else if let Some(id) = scheduled {
+        let mut details = draft.clone();
+        if ui.add_enabled(!details.title.trim().is_empty(), egui::Button::new("Save to YouTube")).on_hover_text("Puts these details on the scheduled broadcast now").clicked() {
+            // A thumbnail already sent isn't sent again.
+            if details.thumbnail == account.thumbnail_sent {
+                details.thumbnail.clear();
+            } else {
+                account.thumbnail_sent = details.thumbnail.clone();
+            }
+            account.send(Command::SaveScheduled(id, details));
+        }
+        ui.small("When you press Start streaming, Rosorah goes live on this scheduled broadcast with these details. Its thumbnail stays as it is on YouTube unless you choose another.");
     } else {
         if ui.add_enabled(unsaved && !draft.title.trim().is_empty(), egui::Button::new(if unsaved { "Save" } else { "Saved ✓" })).on_hover_text("Keeps these details for your next stream, also after Rosorah restarts").clicked() {
             *saved = Some(draft.clone());
@@ -4650,19 +4698,31 @@ impl Studio {
         let youtube = &mut self.accounts[1];
         // With no title, YouTube's own default broadcast is used, as before.
         if youtube.connected && (config.youtube.enabled || config.youtube_vertical.enabled) && !youtube.draft.title.trim().is_empty() {
-            let draft = crate::accounts::Draft { schedule: String::new(), ..youtube.draft.clone() };
+            let mut draft = crate::accounts::Draft { schedule: String::new(), ..youtube.draft.clone() };
             if let Err(e) = draft.body() {
                 self.stream_error = format!("YouTube: {e} (under Broadcast information)");
                 return;
             }
-            youtube.thumbnail_sent = draft.thumbnail.clone();
+            let scheduled = youtube.scheduled.clone();
+            if scheduled.as_deref() == Some("") {
+                self.stream_error = "YouTube: choose the scheduled broadcast to go live on, or untick “Go live on a scheduled broadcast” (under Broadcast information)".into();
+                return;
+            }
+            if scheduled.is_some() && draft.thumbnail == youtube.thumbnail_sent {
+                // Its thumbnail is already on YouTube.
+                draft.thumbnail.clear();
+            } else {
+                youtube.thumbnail_sent = draft.thumbnail.clone();
+            }
             youtube.ready = None;
-            youtube.send(crate::accounts::Command::GoLive(draft));
-            // What you go live with is what the form starts from next time.
-            self.stream_config.youtube_draft = Some(youtube.draft.clone());
+            // What you go live with is what the form starts from next time (a scheduled one's are its own).
+            if scheduled.is_none() {
+                self.stream_config.youtube_draft = Some(youtube.draft.clone());
+            }
+            self.message = if scheduled.is_some() { "Getting your scheduled YouTube broadcast ready…" } else { "Making your YouTube broadcast…" }.into();
+            youtube.send(crate::accounts::Command::GoLive(draft, scheduled));
             self.youtube_ready = Some(Instant::now());
             self.stream_error.clear();
-            self.message = "Making your YouTube broadcast…".into();
             return;
         }
         self.launch_stream();

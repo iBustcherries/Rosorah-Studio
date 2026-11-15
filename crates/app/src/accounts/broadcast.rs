@@ -277,6 +277,77 @@ impl Session {
         let _ = tx.try_send(Event::Status(detail));
         Ok(())
     }
+    /// A scheduled broadcast's details, to fill in the form. Its thumbnail stays as it is on
+    /// YouTube unless another is chosen.
+    pub(super) fn load_scheduled(&self, id: &str, client: &Client, token: &Token) -> Result<Draft> {
+        let v = json(self.yt(client, token, reqwest::Method::GET, "liveBroadcasts").query(&[("part", "snippet,status,contentDetails"), ("id", id)]))?;
+        let b = &v["items"][0];
+        ensure!(b.is_object(), "That scheduled broadcast isn't on YouTube anymore");
+        let video = json(self.yt(client, token, reqwest::Method::GET, "videos").query(&[("part", "snippet"), ("id", id)]))?;
+        let snippet = &video["items"][0]["snippet"];
+        let text = |v: &Value| v.as_str().unwrap_or("").to_owned();
+        Ok(Draft {
+            title: text(&b["snippet"]["title"]),
+            description: text(&b["snippet"]["description"]),
+            category: snippet["categoryId"].as_str().unwrap_or("20").into(),
+            privacy: b["status"]["privacyStatus"].as_str().unwrap_or("public").into(),
+            made_for_kids: b["status"]["selfDeclaredMadeForKids"].as_bool().or(b["status"]["madeForKids"].as_bool()).unwrap_or(false),
+            audience_set: true,
+            auto_start: b["contentDetails"]["enableAutoStart"].as_bool().unwrap_or(false),
+            ..Default::default()
+        })
+    }
+    /// Puts the form's details on a scheduled broadcast: title, category, description,
+    /// visibility, audience, starting with the encoder, and the thumbnail when one is chosen.
+    pub(super) fn apply_scheduled(&self, id: &str, draft: &Draft, client: &Client, token: &Token) -> Result<()> {
+        draft.body()?;
+        let v = json(self.yt(client, token, reqwest::Method::GET, "liveBroadcasts").query(&[("part", "status,contentDetails"), ("id", id)]))?;
+        let b = &v["items"][0];
+        ensure!(b.is_object(), "That scheduled broadcast isn't on YouTube anymore");
+        ensure!(!matches!(b["status"]["lifeCycleStatus"].as_str(), Some("complete" | "revoked")), "That scheduled broadcast has already ended");
+        let video = json(self.yt(client, token, reqwest::Method::GET, "videos").query(&[("part", "snippet"), ("id", id)]))?;
+        let body = updated_video(&video["items"][0], draft.title.trim(), &draft.category, Some(&draft.description))?;
+        json(self.yt(client, token, reqwest::Method::PUT, "videos").query(&[("part", "snippet")]).json(&body))?;
+        let status = &b["status"];
+        if status["privacyStatus"].as_str() != Some(draft.privacy.as_str()) || status["selfDeclaredMadeForKids"].as_bool() != Some(draft.made_for_kids) {
+            json(self.yt(client, token, reqwest::Method::PUT, "liveBroadcasts").query(&[("part", "status")])
+                .json(&j!({"id": id, "status": {"privacyStatus": draft.privacy, "selfDeclaredMadeForKids": draft.made_for_kids}})))?;
+        }
+        if b["contentDetails"]["enableAutoStart"].as_bool() != Some(draft.auto_start) {
+            // Settings left out of an update are reset, so the others are sent back as they are.
+            let mut details = b["contentDetails"].clone();
+            if let Some(d) = details.as_object_mut() {
+                d.remove("boundStreamId");
+                d.remove("boundStreamLastUpdateTimeMs");
+                d.insert("enableAutoStart".into(), j!(draft.auto_start));
+            }
+            json(self.yt(client, token, reqwest::Method::PUT, "liveBroadcasts").query(&[("part", "contentDetails")]).json(&j!({"id": id, "contentDetails": details})))?;
+        }
+        if !draft.thumbnail.is_empty() {
+            self.upload_thumbnail(id, &draft.thumbnail, client, token)?;
+        }
+        Ok(())
+    }
+    /// Going live on a scheduled broadcast: its details from the form, linked to your stream key
+    /// (if it isn't linked to one), and its portrait twin along with it.
+    pub(super) fn go_live_scheduled(&mut self, id: &str, draft: &Draft, client: &Client, token: &Token, tx: &mpsc::SyncSender<Event>) -> Result<()> {
+        self.apply_scheduled(id, draft, client, token)?;
+        self.select(id.to_owned(), client, token, tx)?;
+        if self.bound_stream.is_empty() {
+            let streams = self.streams(client, token)?;
+            let stream = match (draft.stream.is_empty(), landscape_stream(&streams, &self.keys.0)) {
+                (false, _) => draft.stream.clone(),
+                (true, Some(stream)) => stream,
+                (true, None) => self.reusable_stream(client, token)?,
+            };
+            self.bind_broadcast(id, &stream, client, token)?;
+            self.select(id.to_owned(), client, token, tx)?;
+        }
+        if !self.pair.is_empty() {
+            self.apply_scheduled(&self.pair, draft, client, token)?;
+        }
+        Ok(())
+    }
     /// Several broadcasts can wait on one stream key, and YouTube picks which goes live. Going
     /// live, the other upcoming ones are unlinked from the selected broadcast's keys, so it's this one.
     pub(super) fn claim_stream_keys(&self, client: &Client, token: &Token, tx: &mpsc::SyncSender<Event>) -> Result<()> {
@@ -300,6 +371,19 @@ impl Session {
         }
         Ok(())
     }
+}
+/// Upcoming scheduled broadcasts, soonest first, to go live on instead of making a new one.
+pub(super) fn scheduled(v: &Value) -> Vec<Choice> {
+    let mut items: Vec<&Value> = v["items"].as_array().into_iter().flatten()
+        .filter(|b| matches!(b["status"]["lifeCycleStatus"].as_str(), Some("created" | "ready")))
+        .filter(|b| b["snippet"]["isDefaultBroadcast"].as_bool() != Some(true))
+        .collect();
+    items.sort_by_key(|b| b["snippet"]["scheduledStartTime"].as_str().unwrap_or("").to_owned());
+    items.iter().filter_map(|b| {
+        let when = b["snippet"]["scheduledStartTime"].as_str().and_then(|t| gst::glib::DateTime::from_iso8601(t, None).ok()).and_then(|t| t.to_local().ok()).and_then(|t| t.format("%a %b %-d, %-I:%M %p").ok());
+        let title = b["snippet"]["title"].as_str()?;
+        Some(Choice { id: b["id"].as_str()?.into(), name: match when { Some(when) => format!("{title} · {when}"), None => title.into() } })
+    }).collect()
 }
 /// The upcoming broadcasts sharing a stream key with ours (not live, not ours), by id.
 fn competing(items: &[Value], ours: &[&String]) -> Vec<String> {
@@ -358,6 +442,14 @@ mod tests {
         let (mine, twin) = ("mine".to_owned(), "twin".to_owned());
         assert_eq!(competing(&items, &[&mine, &twin]), ["old", "made"]);
         assert_eq!(competing(&items, &[&mine, &String::new()]), ["old"]);
+    }
+    #[test]
+    fn scheduled_broadcasts_are_upcoming_ones_soonest_first() {
+        let b = |id: &str, state: &str, when: &str, default: bool| j!({"id":id,"status":{"lifeCycleStatus":state},"snippet":{"title":id,"scheduledStartTime":when,"isDefaultBroadcast":default}});
+        let v = j!({"items":[b("later", "ready", "2099-01-02T20:00:00Z", false), b("live", "live", "2099-01-01T20:00:00Z", false), b("soon", "created", "2099-01-01T20:00:00Z", false), b("done", "complete", "2001-01-01T20:00:00Z", false), b("stream now", "ready", "2001-01-01T20:00:00Z", true)]});
+        let ids: Vec<_> = scheduled(&v).into_iter().map(|c| c.id).collect();
+        assert_eq!(ids, ["soon", "later"]);
+        assert!(scheduled(&v)[0].name.starts_with("soon · "));
     }
     #[test]
     fn thumbnail_checks_content_not_extension() {
