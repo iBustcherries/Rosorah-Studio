@@ -91,9 +91,7 @@ pub struct Config {
     pub costream_invites: bool,
     /// The browser Accept opens a co-stream invite in (a name from web_browsers); empty is the default browser.
     pub invite_browser: String,
-    /// Make the YouTube broadcast public as the stream starts going to YouTube.
-    pub youtube_public: bool,
-    /// The new YouTube broadcast saved under Broadcast information, made when you go live.
+    /// The YouTube details saved under Broadcast information; the broadcast is made from them when you go live.
     pub youtube_draft: Option<crate::accounts::Draft>,
     /// "I'm live" posts to Discord and Bluesky; its two secrets live in the keyring.
     pub announce: crate::announce::Settings,
@@ -139,7 +137,6 @@ impl Default for Config {
             costream_channels: String::new(),
             costream_invites: true,
             invite_browser: String::new(),
-            youtube_public: false,
             youtube_draft: None,
             announce: Default::default(),
             remote: Default::default(),

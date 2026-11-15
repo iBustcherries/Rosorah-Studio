@@ -50,13 +50,8 @@ impl Draft {
         );
         let time = scheduled_time(&self.schedule)?;
         Ok(
-            j!({"snippet":{"title":self.title.trim(),"description":self.description,"scheduledStartTime":time},"status":{"privacyStatus":self.created_privacy(),"selfDeclaredMadeForKids":self.made_for_kids},"contentDetails":{"enableAutoStart":self.auto_start,"enableAutoStop":false,"enableDvr":true,"monitorStream":{"enableMonitorStream":false}}}),
+            j!({"snippet":{"title":self.title.trim(),"description":self.description,"scheduledStartTime":time},"status":{"privacyStatus":self.privacy,"selfDeclaredMadeForKids":self.made_for_kids},"contentDetails":{"enableAutoStart":self.auto_start,"enableAutoStop":false,"enableDvr":true,"monitorStream":{"enableMonitorStream":false}}}),
         )
-    }
-    /// A public broadcast is made private until you go live, so it isn't on your channel or
-    /// announced before then; Rosorah makes it public as your stream reaches YouTube.
-    pub fn created_privacy(&self) -> &str {
-        if self.privacy == "public" { "private" } else { &self.privacy }
     }
 }
 // Local wall-clock input is deliberately round-tripped: reject normalized invalid dates/DST gaps.
@@ -89,29 +84,40 @@ fn scheduled_time(input: &str) -> Result<String> {
     Ok(local.to_utc()?.format("%Y-%m-%dT%H:%M:%SZ")?.to_string())
 }
 
+/// A thumbnail as YouTube takes it: a JPEG or PNG up to 2 MiB. Anything else (WebP, GIF, or a
+/// picture too big) is turned into a JPEG that fits.
 pub(crate) fn thumbnail_bytes(path: &str) -> Result<(Vec<u8>, &'static str)> {
     use std::io::Read;
+    const MAX: usize = 2 * 1024 * 1024;
     let mut bytes = vec![];
     std::fs::File::open(path)?
-        .take(2 * 1024 * 1024 + 1)
+        .take(32 * 1024 * 1024 + 1)
         .read_to_end(&mut bytes)?;
-    ensure!(
-        bytes.len() <= 2 * 1024 * 1024,
-        "YouTube thumbnails must be at most 2 MiB"
-    );
-    let mime = match image::guess_format(&bytes)? {
-        image::ImageFormat::Png => "image/png",
-        image::ImageFormat::Jpeg => "image/jpeg",
-        _ => anyhow::bail!("Choose a JPEG or PNG thumbnail"),
-    };
+    ensure!(bytes.len() <= 32 * 1024 * 1024, "That picture is too big for a thumbnail");
+    let format = image::guess_format(&bytes).map_err(|_| anyhow::anyhow!("Choose a picture (JPEG, PNG, WebP or GIF)"))?;
     let mut reader = image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format()?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(8192);
     limits.max_image_height = Some(8192);
-    limits.max_alloc = Some(128 * 1024 * 1024);
+    limits.max_alloc = Some(256 * 1024 * 1024);
     reader.limits(limits);
-    reader.decode()?;
-    Ok((bytes, mime))
+    let picture = reader.decode()?;
+    match format {
+        image::ImageFormat::Png if bytes.len() <= MAX => return Ok((bytes, "image/png")),
+        image::ImageFormat::Jpeg if bytes.len() <= MAX => return Ok((bytes, "image/jpeg")),
+        _ => {}
+    }
+    // YouTube shows thumbnails at 1280×720, so that's plenty.
+    let picture = if picture.width() > 1920 || picture.height() > 1080 { picture.resize(1920, 1080, image::imageops::FilterType::Lanczos3) } else { picture };
+    let rgb = picture.to_rgb8();
+    for quality in [92, 80, 65] {
+        let mut out = vec![];
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality).encode_image(&rgb)?;
+        if out.len() <= MAX {
+            return Ok((out, "image/jpeg"));
+        }
+    }
+    anyhow::bail!("Couldn't make that picture small enough for a YouTube thumbnail (2 MiB)")
 }
 impl Session {
     pub(super) fn bind_broadcast(
@@ -263,8 +269,7 @@ impl Session {
         }
         self.next_discovery = Instant::now() + Duration::from_secs(120);
         let detail = match result {
-            Ok(()) if draft.privacy == "public" => format!("Created. It stays private until your stream reaches YouTube, then goes public.{portrait_note}"),
-            Ok(()) => format!("Created and linked to your stream key.{portrait_note}"),
+            Ok(()) => format!("Broadcast made; it goes live as your stream reaches YouTube.{portrait_note}"),
             Err(e) => anyhow::bail!(
                 "Created broadcast {id}, but a follow-up failed: {e}. Use the existing broadcast; do not create it again."
             ),
@@ -319,9 +324,9 @@ mod tests {
         assert!(d.body().is_err());
         d.audience_set = true;
         let b = d.body().unwrap();
-        // It goes live with the encoder, and a public broadcast stays private until then.
+        // It's made as you go live, so it goes live with the encoder, already public.
         assert_eq!(b["contentDetails"]["enableAutoStart"], true);
-        assert_eq!(b["status"]["privacyStatus"], "private");
+        assert_eq!(b["status"]["privacyStatus"], "public");
         d.privacy = "unlisted".into();
         assert_eq!(d.body().unwrap()["status"]["privacyStatus"], "unlisted");
         d.schedule = "2099-02-31 13:00".into();
@@ -360,5 +365,11 @@ mod tests {
         std::fs::write(&p, b"not an image").unwrap();
         assert!(thumbnail_bytes(p.to_str().unwrap()).is_err());
         let _ = std::fs::remove_file(p);
+        // A WebP becomes a JPEG YouTube takes.
+        let webp = std::env::temp_dir().join(format!("thumb-{}.webp", std::process::id()));
+        image::RgbaImage::from_pixel(64, 36, image::Rgba([200, 40, 40, 255])).save(&webp).unwrap();
+        let (bytes, mime) = thumbnail_bytes(webp.to_str().unwrap()).unwrap();
+        assert_eq!((mime, image::guess_format(&bytes).unwrap()), ("image/jpeg", image::ImageFormat::Jpeg));
+        let _ = std::fs::remove_file(webp);
     }
 }

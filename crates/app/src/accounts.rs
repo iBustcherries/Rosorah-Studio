@@ -146,11 +146,8 @@ pub enum Command {
         broadcast: String,
     },
     Reconnect,
-    Create(Draft),
     Thumbnail(String),
-    Bind(String),
     Search(String),
-    Select(String),
     Update {
         title: String,
         category: String,
@@ -163,12 +160,10 @@ pub enum Command {
     Live(bool),
     /// List the emotes this account can use in chat (Kick needs the channel name).
     Emotes(String),
-    /// YouTube: make the broadcast you're live on public, once it's found.
-    MakePublic,
-    /// YouTube, just before Rosorah starts streaming: create the new broadcast (when there is one),
-    /// or save these details to the selected one, then make it the only upcoming broadcast on its
-    /// stream key so it's the one that goes live. Answered with Ready.
-    GoLive { create: Option<Draft>, title: String, category: String, description: String },
+    /// YouTube, just before Rosorah starts streaming: make this broadcast, with its visibility, and
+    /// make it the only upcoming one on its stream key so it's the one that goes live. Answered
+    /// with Ready.
+    GoLive(Draft),
 }
 pub enum Event {
     Moderated(String),
@@ -190,7 +185,8 @@ pub enum Event {
     /// Title, category and (YouTube) description.
     Metadata(String, String, String),
     Categories(Vec<Choice>),
-    Broadcasts(Vec<Choice>),
+    /// YouTube: the last stream's title, category and description, to start the next one from.
+    Previous(String, String, String),
     Chat(ChatMessage),
     /// People watching now; None while the channel isn't live.
     Viewers(Option<u64>),
@@ -213,8 +209,6 @@ pub struct Account {
     pub category: String,
     /// YouTube: the selected broadcast's description.
     pub description: String,
-    /// YouTube: filling in a new broadcast rather than editing the selected one.
-    pub creating: bool,
     /// YouTube: the stream keys last told to the worker.
     pub keys_sent: Option<(String, String)>,
     /// YouTube: the thumbnail last uploaded to the selected broadcast.
@@ -223,7 +217,6 @@ pub struct Account {
     pub ready: Option<std::result::Result<(), String>>,
     pub category_query: String,
     pub categories: Vec<Choice>,
-    pub broadcasts: Vec<Choice>,
     pub broadcast: String,
     pub name: String,
     pub user_id: String,
@@ -266,13 +259,11 @@ impl Account {
             title: String::new(),
             category: String::new(),
             description: String::new(),
-            creating: false,
             keys_sent: None,
             thumbnail_sent: String::new(),
             ready: None,
             category_query: String::new(),
             categories: vec![],
-            broadcasts: vec![],
             broadcast: String::new(),
             name: String::new(),
             user_id: String::new(),
@@ -399,7 +390,6 @@ impl Account {
         self.user_id.clear();
         self.activity.clear();
         self.broadcast.clear();
-        self.broadcasts.clear();
         self.categories.clear();
         self.title.clear();
         self.category.clear();
@@ -442,7 +432,7 @@ impl Account {
     pub fn send(&mut self, command: Command) {
         let operation = matches!(
             command,
-            Command::Create(_) | Command::Thumbnail(_) | Command::Bind(_)
+            Command::Thumbnail(_)
         );
         if operation && self.operation_busy {
             return;
@@ -473,20 +463,8 @@ impl Account {
                 Event::PostResult(v) => self.post_results.push(v),
                 Event::Ingest(server, key) => self.ingest = Some((server, key)),
                 Event::OperationDone => self.operation_busy = false,
-                Event::Ready(result) => {
-                    // The new broadcast exists now, so the fields edit it from here on.
-                    if result.is_ok() && !self.broadcast.is_empty() {
-                        self.creating = false;
-                    }
-                    self.ready = Some(result);
-                }
-                Event::Selected(id) => {
-                    // A broadcast just made is now the selected one.
-                    if self.operation_busy && !id.is_empty() {
-                        self.creating = false;
-                    }
-                    self.broadcast = id;
-                }
+                Event::Ready(result) => self.ready = Some(result),
+                Event::Selected(id) => self.broadcast = id,
                 Event::Streams(v) => self.streams = v,
                 Event::Activity(item) => self.activity.push(item),
                 Event::Connected(name, id) => {
@@ -512,7 +490,12 @@ impl Account {
                     self.description = description;
                 }
                 Event::Categories(v) => self.categories = v,
-                Event::Broadcasts(v) => self.broadcasts = v,
+                Event::Previous(title, category, description) => {
+                    // Only fills in an empty form; a saved one is kept.
+                    if self.draft.title.trim().is_empty() {
+                        (self.draft.title, self.draft.category, self.draft.description) = (title, category, description);
+                    }
+                }
                 Event::Chat(m) => {
                     feed.push(m);
                 }
@@ -821,7 +804,6 @@ fn run(
                 let _ = tx.send(Event::Moderated(text));
             }
             Ok(Command::Live(live)) => session.watch(live, tx),
-            Ok(Command::MakePublic) => session.want_public(),
             Ok(Command::Emotes(_)) if platform == Platform::Twitch => {
                 let list = services::twitch_emotes(&client, &config, &token, session.user_id()).map_err(|e| {
                     if forbidden(&e) {
@@ -839,7 +821,7 @@ fn run(
             Ok(command) => {
                 let operation = matches!(
                     command,
-                    Command::Create(_) | Command::Thumbnail(_) | Command::Bind(_)
+                    Command::Thumbnail(_)
                 );
                 if matches!(command, Command::Reconnect) {
                     events.reset();
@@ -869,7 +851,6 @@ fn run(
         session.discover_if_due(&client, &config, &token, tx);
         session.subscribers_if_due(&client, &token, tx);
         session.viewers_if_due(&client, &config, &token, tx);
-        session.public_if_due(&client, &token, tx);
         // Browser chat owns message delivery. No YouTube message polling or duplicate IRC reader.
     }
     Ok(())

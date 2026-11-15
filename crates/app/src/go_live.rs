@@ -163,14 +163,17 @@ impl Studio {
                         }
                     });
                 }
-                // Whether this stream's YouTube broadcast turns public as it starts (kept as a setting).
-                let youtube = self.stream_config.youtube.enabled && self.accounts[1].connected;
-                if youtube {
+                // What goes live on YouTube (set under Broadcast information).
+                let youtube = &self.accounts[1];
+                if youtube.connected && (self.stream_config.youtube.enabled || self.stream_config.youtube_vertical.enabled) {
                     ui.separator();
-                    let mut public = self.stream_config.youtube_public;
-                    if ui.checkbox(&mut public, "Make my YouTube stream public when it starts").on_hover_text("Rosorah switches the YouTube broadcast to public as your stream reaches YouTube, so its recording stays public too. Remembered for next time.").changed() {
-                        self.stream_config.youtube_public = public;
-                        self.save_stream_settings();
+                    let d = &youtube.draft;
+                    if d.title.trim().is_empty() {
+                        ui.label("YouTube: your channel's default broadcast (add a title under Broadcast information to set your own)");
+                    } else {
+                        let mut visibility = d.privacy.clone();
+                        visibility[..1].make_ascii_uppercase();
+                        ui.label(format!("YouTube: “{}” · {visibility}", d.title.trim()));
                     }
                 }
                 ui.separator();

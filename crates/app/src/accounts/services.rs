@@ -158,18 +158,6 @@ pub(super) fn validate_twitch(
     );
     Ok(v)
 }
-/// The status to send to make a broadcast public, or None when it already is. Made-for-kids is
-/// sent back as it was, so updating the status doesn't reset it.
-fn public_status(status: &Value) -> Option<Value> {
-    if status["privacyStatus"].as_str() == Some("public") {
-        return None;
-    }
-    let mut changed = j!({"privacyStatus": "public"});
-    if let Some(kids) = status["selfDeclaredMadeForKids"].as_bool() {
-        changed["selfDeclaredMadeForKids"] = j!(kids);
-    }
-    Some(changed)
-}
 pub(super) struct Session {
     platform: Platform,
     id: String,
@@ -188,8 +176,6 @@ pub(super) struct Session {
     subscribers_seen: std::collections::BTreeSet<String>,
     subscribers_initial: bool,
     viewers: ViewerCheck,
-    /// Making the live broadcast public: since when it's been wanted, and when to try next.
-    public: Option<(Instant, Instant)>,
     /// YouTube: the stream keys in Streaming settings (landscape, portrait), so new broadcasts use them.
     keys: (String, String),
     /// YouTube: the portrait broadcast that goes with the selected one, if there is one.
@@ -238,7 +224,6 @@ impl Session {
             subscribers_seen: Default::default(),
             subscribers_initial: true,
             viewers: ViewerCheck::default(),
-            public: None,
             keys: Default::default(),
             pair: String::new(),
             portrait_stream: String::new(),
@@ -388,50 +373,6 @@ impl Session {
     pub fn watch(&mut self, live: bool, tx: &mpsc::SyncSender<Event>) {
         if live { self.viewers.start() } else { self.viewers.stop(tx) }
     }
-    /// Going live: the YouTube broadcast should become public. YouTube can take a little while to
-    /// show a new broadcast, so it's looked for until it turns up.
-    pub fn want_public(&mut self) {
-        if self.platform == Platform::YouTube {
-            let now = Instant::now();
-            self.public = Some((now, now));
-            self.discovery_burst = 6;
-            self.next_discovery = now;
-        }
-    }
-    pub fn public_if_due(&mut self, client: &Client, token: &Token, tx: &mpsc::SyncSender<Event>) {
-        let Some((since, next)) = self.public else { return };
-        let now = Instant::now();
-        if now < next {
-            return;
-        }
-        if self.broadcast.is_empty() {
-            if now.duration_since(since) > Duration::from_secs(180) {
-                self.public = None;
-                let _ = tx.send(Event::Notice("Couldn't make your YouTube stream public: no YouTube broadcast showed up. Check YouTube Studio.".into()));
-            } else {
-                self.public = Some((since, now + Duration::from_secs(10)));
-            }
-            return;
-        }
-        self.public = None;
-        let text = match self.make_public(&self.broadcast, client, token).and_then(|changed| {
-            Ok(if self.pair.is_empty() { changed } else { self.make_public(&self.pair, client, token)? || changed })
-        }) {
-            Ok(true) => "Your YouTube stream is now public.".to_owned(),
-            Ok(false) => return,
-            Err(e) => format!("Couldn't make your YouTube stream public: {e}"),
-        };
-        let _ = tx.send(Event::Notice(text));
-    }
-    /// Sets a broadcast to public; false when it already was.
-    fn make_public(&self, id: &str, client: &Client, token: &Token) -> Result<bool> {
-        let v = json(self.yt(client, token, reqwest::Method::GET, "liveBroadcasts").query(&[("part", "status"), ("id", id)]))?;
-        let status = &v["items"][0]["status"];
-        ensure!(status.is_object(), "the broadcast wasn't found");
-        let Some(changed) = public_status(status) else { return Ok(false) };
-        json(self.yt(client, token, reqwest::Method::PUT, "liveBroadcasts").query(&[("part", "status")]).json(&j!({"id": id, "status": changed})))?;
-        Ok(true)
-    }
     /// Asks how many people are watching, when it's time to (see ViewerCheck).
     pub fn viewers_if_due(&mut self, client: &Client, config: &ClientConfig, token: &Token, tx: &mpsc::SyncSender<Event>) {
         if !self.viewers.due() {
@@ -544,30 +485,12 @@ impl Session {
             items.retain(|b| b["contentDetails"]["boundStreamId"].as_str() != Some(self.portrait_stream.as_str()));
         }
         let v = &v;
-        let choices = v["items"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|v| {
-                !matches!(
-                    v["status"]["lifeCycleStatus"].as_str(),
-                    Some("complete" | "revoked")
-                )
-            })
-            .filter_map(|v| {
-                Some(Choice {
-                    id: v["id"].as_str()?.into(),
-                    name: v["snippet"]["title"].as_str()?.into(),
-                })
-            })
-            .collect();
-        let _ = tx.send(Event::Broadcasts(choices));
         let selected = choose_broadcast(v, &self.broadcast);
         if selected.is_empty() {
             self.broadcast.clear();
             self.chat_id.clear();
             let _ = tx.send(Event::Selected(String::new()));
-            let _=tx.send(Event::Status("Connected — waiting for your YouTube broadcast. Multiple active broadcasts can be chosen in Broadcast.".into()));
+            let _=tx.send(Event::Status("Connected. Your YouTube broadcast is made when you go live.".into()));
         } else if selected != self.broadcast || self.chat_id.is_empty() {
             self.select(selected, client, token, tx)?;
         } else if let Some(item) = v["items"]
@@ -667,7 +590,6 @@ impl Session {
             Command::Moderate(_) => anyhow::bail!("Moderation must use the account worker"),
             Command::Live(_) => anyhow::bail!("Going live is handled by the account worker"),
             Command::Emotes(_) => anyhow::bail!("Emotes are listed by the account worker"),
-            Command::MakePublic => anyhow::bail!("Making a broadcast public is handled by the account worker"),
             Command::Discover => {
                 self.discovery_burst = 6;
                 self.next_discovery = Instant::now();
@@ -684,13 +606,8 @@ impl Session {
                 self.reset_chat();
                 let _ = tx.try_send(Event::Status("Reconnecting Twitch activity…".into()));
             }
-            Command::Create(draft) => self.create_broadcast(&draft, client, token, tx)?,
-            Command::GoLive { create, title, category, description } => {
-                let result = match create {
-                    Some(draft) => self.create_broadcast(&draft, client, token, tx),
-                    None => self.command(Command::Update { title, category, description }, client, config, token, tx),
-                }
-                .and_then(|()| self.claim_stream_keys(client, token, tx));
+            Command::GoLive(draft) => {
+                let result = self.create_broadcast(&draft, client, token, tx).and_then(|()| self.claim_stream_keys(client, token, tx));
                 let _ = tx.send(Event::Ready(result.map_err(|e| e.to_string())));
             }
             Command::Thumbnail(path) => {
@@ -703,18 +620,6 @@ impl Session {
             Command::Keys(landscape, portrait) => {
                 self.portrait_stream = if portrait.is_empty() { String::new() } else { stream_with_key(&self.streams(client, token)?, &portrait).unwrap_or_default() };
                 self.keys = (landscape, portrait);
-            }
-            Command::Bind(id) => {
-                ensure!(
-                    !self.broadcast.is_empty() && !id.is_empty(),
-                    "Select a broadcast and stream key first"
-                );
-                self.bind_broadcast(&self.broadcast, &id, client, token)?;
-                self.select(self.broadcast.clone(), client, token, tx)?;
-                let _ = tx.try_send(Event::Status(
-                    "Broadcast linked. Its stream key is supplied to Streaming automatically."
-                        .into(),
-                ));
             }
             Command::Refresh => {
                 if self.platform == Platform::Twitch {
@@ -744,6 +649,14 @@ impl Session {
                     }
                 } else {
                     self.discover(client, token, tx)?;
+                    // The last stream's details, to start the next one from.
+                    let last = json(self.yt(client, token, M::GET, "liveBroadcasts").query(&[("part", "id"), ("broadcastStatus", "completed"), ("broadcastType", "event"), ("maxResults", "1")]))?;
+                    if let Some(id) = last["items"][0]["id"].as_str() {
+                        let v = json(self.yt(client, token, M::GET, "videos").query(&[("part", "snippet"), ("id", id)]))?;
+                        let snippet = &v["items"][0]["snippet"];
+                        let text = |k: &str| snippet[k].as_str().unwrap_or("").to_owned();
+                        let _ = tx.send(Event::Previous(text("title"), text("categoryId"), text("description")));
+                    }
                     self.next_discovery = Instant::now() + Duration::from_secs(120);
                     let streams = json(self.yt(client, token, M::GET, "liveStreams").query(&[
                         ("part", "id,snippet"),
@@ -781,7 +694,6 @@ impl Session {
                     let _ = tx.send(Event::Categories(choices));
                 }
             }
-            Command::Select(id) => self.select(id, client, token, tx)?,
             Command::Search(query) => {
                 ensure!(
                     self.platform == Platform::Twitch,
@@ -1014,12 +926,6 @@ mod discovery_tests {
         assert_eq!(discovery_retry("dailyLimitExceeded", 10), 3600);
         assert!(discovery_retry("unavailable", 5) > discovery_retry("unavailable", 1));
         assert!(discovery_retry("unavailable", 20) <= 900);
-    }
-    #[test]
-    fn making_a_broadcast_public_keeps_made_for_kids() {
-        assert_eq!(public_status(&j!({"privacyStatus":"public"})), None);
-        assert_eq!(public_status(&j!({"privacyStatus":"unlisted","selfDeclaredMadeForKids":false})), Some(j!({"privacyStatus":"public","selfDeclaredMadeForKids":false})));
-        assert_eq!(public_status(&j!({"privacyStatus":"private"})), Some(j!({"privacyStatus":"public"})));
     }
     #[test]
     fn selects_only_available_broadcast_and_replaces_ended_selection() {

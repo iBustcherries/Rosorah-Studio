@@ -240,48 +240,25 @@ pub(crate) fn pick_in_background(mode: crate::desktop::Pick, title: &'static str
 }
 /// How wide the YouTube broadcast fields are. Fixed, not the window's width, so the window can still be made narrower.
 const YOUTUBE_FIELD: f32 = 320.;
-/// YouTube's broadcast settings, like Twitch's and Kick's: pick a broadcast (or a new one) and
-/// edit its title, description, category and thumbnail in one place.
-fn youtube_broadcast(ui: &mut egui::Ui, account: &mut crate::accounts::Account, youtube_public: &mut bool, saved: &mut Option<crate::accounts::Draft>, picker: &mut Option<mpsc::Receiver<Option<PathBuf>>>, preview: Option<&egui::TextureHandle>) {
+/// YouTube's stream details, like Twitch's and Kick's: one title, description, category and
+/// thumbnail, starting from the last stream's. The broadcast is made from them when you go live;
+/// while live, they update it.
+fn youtube_broadcast(ui: &mut egui::Ui, account: &mut crate::accounts::Account, live: bool, saved: &mut Option<crate::accounts::Draft>, picker: &mut Option<mpsc::Receiver<Option<PathBuf>>>, preview: Option<&egui::TextureHandle>) {
     use crate::accounts::Command;
-    // A new broadcast first, then the upcoming and live ones.
-    let creating = account.creating || account.broadcast.is_empty();
-    let current = if creating { "New broadcast".to_owned() } else { account.broadcasts.iter().find(|b| b.id == account.broadcast).map(|b| b.name.clone()).unwrap_or_else(|| "Newly created broadcast".into()) };
-    let mut selected = None;
-    ui.label("Broadcast");
-    egui::ComboBox::from_id_salt("broadcast").width(YOUTUBE_FIELD).selected_text(current).show_ui(ui, |ui| {
-        if ui.selectable_label(creating, "+ New broadcast").clicked() {
-            account.creating = true;
-        }
-        for b in &account.broadcasts {
-            if ui.selectable_label(!creating && b.id == account.broadcast, &b.name).clicked() {
-                selected = Some(b.id.clone());
-            }
-        }
-    });
-    if let Some(id) = selected {
-        account.creating = false;
-        account.thumbnail_sent.clear();
-        account.send(Command::Select(id));
-    }
-    // The same fields for a new broadcast and the selected one.
-    let (title, description, category) = if creating {
-        (&mut account.draft.title, &mut account.draft.description, &mut account.draft.category)
-    } else {
-        (&mut account.title, &mut account.description, &mut account.category)
-    };
+    let live = live && !account.broadcast.is_empty();
+    let draft = &mut account.draft;
     ui.label("Title");
-    ui.add(egui::TextEdit::singleline(title).char_limit(100).desired_width(YOUTUBE_FIELD));
+    ui.add(egui::TextEdit::singleline(&mut draft.title).char_limit(100).desired_width(YOUTUBE_FIELD));
     ui.label("Description");
-    ui.add(egui::TextEdit::multiline(description).desired_rows(3).desired_width(YOUTUBE_FIELD));
-    egui::ComboBox::from_id_salt("youtube_category").selected_text(account.categories.iter().find(|c| c.id == *category).map(|c| c.name.as_str()).unwrap_or("Category")).show_ui(ui, |ui| {
+    ui.add(egui::TextEdit::multiline(&mut draft.description).desired_rows(3).desired_width(YOUTUBE_FIELD));
+    egui::ComboBox::from_id_salt("youtube_category").selected_text(account.categories.iter().find(|c| c.id == draft.category).map(|c| c.name.as_str()).unwrap_or("Category")).show_ui(ui, |ui| {
         for c in &account.categories {
-            ui.selectable_value(category, c.id.clone(), &c.name);
+            ui.selectable_value(&mut draft.category, c.id.clone(), &c.name);
         }
     });
-    ui.label("Thumbnail (JPEG or PNG, up to 2 MiB)");
+    ui.label("Thumbnail");
     ui.horizontal(|ui| {
-        ui.add(egui::TextEdit::singleline(&mut account.draft.thumbnail).desired_width(YOUTUBE_FIELD - 80.));
+        ui.add(egui::TextEdit::singleline(&mut draft.thumbnail).desired_width(YOUTUBE_FIELD - 80.));
         if ui.add_enabled(picker.is_none(), egui::Button::new("Choose…")).clicked() {
             *picker = Some(pick_in_background(crate::desktop::Pick::Open, "Choose YouTube thumbnail"));
         }
@@ -290,9 +267,9 @@ fn youtube_broadcast(ui: &mut egui::Ui, account: &mut crate::accounts::Account, 
         let w = 240.;
         ui.image((texture.id(), egui::vec2(w, w * texture.size()[1] as f32 / texture.size()[0] as f32)));
     }
-    if creating {
-        let draft = &mut account.draft;
-        let visibility = [("public", "Public · hidden until you go live"), ("unlisted", "Unlisted"), ("private", "Private")];
+    // These are set as the broadcast is made, so they wait for the next stream.
+    if !live {
+        let visibility = [("public", "Public"), ("unlisted", "Unlisted"), ("private", "Private")];
         egui::ComboBox::from_label("Visibility").selected_text(visibility.iter().find(|(v, _)| *v == draft.privacy).map_or("Visibility", |(_, l)| *l)).show_ui(ui, |ui| {
             for (value, label) in visibility {
                 ui.selectable_value(&mut draft.privacy, value.into(), label);
@@ -308,50 +285,37 @@ fn youtube_broadcast(ui: &mut egui::Ui, account: &mut crate::accounts::Account, 
             }
         });
         ui.checkbox(&mut draft.auto_start, "Go live on YouTube when the encoder starts");
-        let ready = draft.body();
-        if let Err(e) = &ready && !draft.title.trim().is_empty() {
+        if let Err(e) = draft.body() && !draft.title.trim().is_empty() {
             ui.small(e.to_string());
         }
-        let unsaved = saved.as_ref() != Some(&*draft);
-        if ui.add_enabled(unsaved && !draft.title.trim().is_empty(), egui::Button::new(if unsaved { "Save" } else { "Saved ✓" })).on_hover_text("Keeps these details, also after Rosorah restarts").clicked() {
+    }
+    let unsaved = saved.as_ref() != Some(&*draft);
+    if live {
+        if ui.add_enabled(!draft.title.trim().is_empty(), egui::Button::new("Update on YouTube")).clicked() {
             *saved = Some(draft.clone());
-        }
-        ui.small("Saving keeps it in Rosorah; nothing goes to YouTube yet. When you press Start streaming, Rosorah makes this broadcast privately, starts your stream, and makes it public as it goes live.");
-        // Scheduling ahead puts it on YouTube now, as an upcoming stream.
-        let mut schedule = false;
-        ui.collapsing("Schedule it for later instead", |ui| {
-            ui.label("YYYY-MM-DD HH:MM, your time");
-            ui.add(egui::TextEdit::singleline(&mut draft.schedule).desired_width(YOUTUBE_FIELD));
-            schedule = ui.add_enabled(ready.is_ok() && !draft.schedule.trim().is_empty(), egui::Button::new("Schedule it on YouTube now")).clicked();
-        });
-        if schedule {
-            // A public one stays private until the stream reaches YouTube.
-            *youtube_public = draft.privacy == "public";
-            account.thumbnail_sent = draft.thumbnail.clone();
-            account.send(Command::Create(account.draft.clone()));
-        }
-    } else {
-        ui.checkbox(youtube_public, "Make it public when I go live").on_hover_text("As your stream starts going to YouTube, Rosorah switches the broadcast to public, so its recording stays public too");
-        if ui.add_enabled(!account.title.trim().is_empty(), egui::Button::new("Save changes")).clicked() {
-            account.send(Command::Update { title: account.title.clone(), category: account.category.clone(), description: account.description.clone() });
-            if !account.draft.thumbnail.is_empty() && account.draft.thumbnail != account.thumbnail_sent {
-                account.thumbnail_sent = account.draft.thumbnail.clone();
-                account.send(Command::Thumbnail(account.draft.thumbnail.clone()));
+            let (title, category, description, thumbnail) = (draft.title.clone(), draft.category.clone(), draft.description.clone(), draft.thumbnail.clone());
+            account.send(Command::Update { title, category, description });
+            if !thumbnail.is_empty() && thumbnail != account.thumbnail_sent {
+                account.thumbnail_sent = thumbnail.clone();
+                account.send(Command::Thumbnail(thumbnail));
             }
         }
         ui.hyperlink_to("Open on YouTube", format!("https://www.youtube.com/watch?v={}", account.broadcast));
+    } else {
+        if ui.add_enabled(unsaved && !draft.title.trim().is_empty(), egui::Button::new(if unsaved { "Save" } else { "Saved ✓" })).on_hover_text("Keeps these details for your next stream, also after Rosorah restarts").clicked() {
+            *saved = Some(draft.clone());
+        }
+        ui.small("Nothing goes to YouTube until you press Start streaming. Then Rosorah makes the broadcast and it goes live with your stream.");
     }
     ui.collapsing("Stream keys", |ui| {
-        ui.small("New broadcasts use the YouTube stream keys in Streaming services: the landscape one, and the portrait one when that connection is on. Without a key there, your channel's default key.");
-        egui::ComboBox::from_id_salt("stream_key").selected_text(account.streams.iter().find(|c| c.id == account.draft.stream).map_or("Automatic", |c| c.name.as_str())).show_ui(ui, |ui| {
-            ui.selectable_value(&mut account.draft.stream, String::new(), "Automatic");
+        ui.small("Your broadcast uses the YouTube stream keys in Streaming services: the landscape one, and the portrait one when that connection is on. Without a key there, your channel's default key.");
+        let draft = &mut account.draft;
+        egui::ComboBox::from_id_salt("stream_key").selected_text(account.streams.iter().find(|c| c.id == draft.stream).map_or("Automatic", |c| c.name.as_str())).show_ui(ui, |ui| {
+            ui.selectable_value(&mut draft.stream, String::new(), "Automatic");
             for c in &account.streams {
-                ui.selectable_value(&mut account.draft.stream, c.id.clone(), &c.name);
+                ui.selectable_value(&mut draft.stream, c.id.clone(), &c.name);
             }
         });
-        if !creating && ui.add_enabled(!account.draft.stream.is_empty(), egui::Button::new("Link the selected broadcast to this key")).clicked() {
-            account.send(Command::Bind(account.draft.stream.clone()));
-        }
     });
 }
 fn preview_picture(frame: &rosorah_capture::Frame, w: u32, h: u32) -> Option<egui::ColorImage> {
@@ -801,7 +765,6 @@ pub struct Studio {
     /// Whether this stream has been announced yet.
     announced: bool,
     /// This stream's YouTube broadcast has been made public (or didn't need to be).
-    made_public: bool,
     /// Go live was pressed and YouTube is getting the broadcast ready (since then).
     youtube_ready: Option<Instant>,
     /// Announcements switched off in the Go live checklist, for this stream only ([Discord, Bluesky]).
@@ -1300,7 +1263,6 @@ impl Studio {
             announce_picker: None,
             announce_thumb: None,
             announced: false,
-            made_public: false,
             youtube_ready: None,
             announce_skip: [false; 4],
             updates: Default::default(),
@@ -4678,35 +4640,30 @@ impl Studio {
             note(ui, "Each destination reconnects independently. Sending indicates encoder delivery, not confirmation that viewers can watch. Check the platform dashboard for stream visibility.");
         });
     }
-    /// Starts streaming, once YouTube is ready: a new broadcast is made first (nothing is on
-    /// YouTube before then) and the selected one is made the one that goes live on its key.
+    /// Starts streaming, once YouTube is ready: the broadcast is made from the YouTube details
+    /// first (nothing is on YouTube before then), already public if that's its visibility.
     fn start_streaming(&mut self) {
         if self.youtube_ready.is_some() || self.live_stream.is_some() {
             return;
         }
         let config = &self.stream_config;
         let youtube = &mut self.accounts[1];
-        if youtube.connected && (config.youtube.enabled || config.youtube_vertical.enabled) {
-            let creating = youtube.creating || youtube.broadcast.is_empty();
-            // With no broadcast and nothing filled in, YouTube's own default broadcast is used.
-            if !creating || !youtube.draft.title.trim().is_empty() {
-                let create = creating.then(|| crate::accounts::Draft { schedule: String::new(), ..youtube.draft.clone() });
-                if let Some(draft) = &create {
-                    if let Err(e) = draft.body() {
-                        self.stream_error = format!("YouTube broadcast: {e}");
-                        return;
-                    }
-                    // A public one stays private until the stream reaches YouTube.
-                    self.stream_config.youtube_public = draft.privacy == "public";
-                    youtube.thumbnail_sent = draft.thumbnail.clone();
-                }
-                youtube.ready = None;
-                youtube.send(crate::accounts::Command::GoLive { create, title: youtube.title.clone(), category: youtube.category.clone(), description: youtube.description.clone() });
-                self.youtube_ready = Some(Instant::now());
-                self.stream_error.clear();
-                self.message = if creating { "Creating your YouTube broadcast…" } else { "Getting your YouTube broadcast ready…" }.into();
+        // With no title, YouTube's own default broadcast is used, as before.
+        if youtube.connected && (config.youtube.enabled || config.youtube_vertical.enabled) && !youtube.draft.title.trim().is_empty() {
+            let draft = crate::accounts::Draft { schedule: String::new(), ..youtube.draft.clone() };
+            if let Err(e) = draft.body() {
+                self.stream_error = format!("YouTube: {e} (under Broadcast information)");
                 return;
             }
+            youtube.thumbnail_sent = draft.thumbnail.clone();
+            youtube.ready = None;
+            youtube.send(crate::accounts::Command::GoLive(draft));
+            // What you go live with is what the form starts from next time.
+            self.stream_config.youtube_draft = Some(youtube.draft.clone());
+            self.youtube_ready = Some(Instant::now());
+            self.stream_error.clear();
+            self.message = "Making your YouTube broadcast…".into();
+            return;
         }
         self.launch_stream();
     }
@@ -4762,18 +4719,6 @@ impl Studio {
         let Some(stream) = &self.live_stream else {
             self.announced = false;
             self.announce_skip = [false; 4];
-            self.made_public = false;
-            return;
-        };
-        // Once video is going to YouTube, that broadcast is made public (if chosen).
-        let youtube = self.stream_config.connection_name(1);
-        if !self.made_public && stream.destinations().iter().any(|d| d.path.is_none() && d.name == youtube && d.phase == crate::streaming::Phase::Sending) {
-            self.made_public = true;
-            if self.stream_config.youtube_public && self.accounts[1].connected {
-                self.accounts[1].send(crate::accounts::Command::MakePublic);
-            }
-        }
-        let Some(stream) = &self.live_stream else {
             return;
         };
         if !self.announced && stream.destinations().iter().any(|d| d.path.is_none() && d.phase == crate::streaming::Phase::Sending) {
@@ -5549,7 +5494,7 @@ impl Studio {
     }
 
     fn stream_details(&mut self, ui: &mut egui::Ui) {
-        let mut youtube_public = self.stream_config.youtube_public;
+        let live = self.live_stream.is_some();
         let mut youtube_draft = self.stream_config.youtube_draft.clone();
         ui.strong("Broadcast information");
         if ui.button("Connections").clicked() {
@@ -5567,7 +5512,7 @@ impl Studio {
                 ui.add_enabled_ui(account.connected && !account.operation_busy,|ui|{
                     ui.small("Connected broadcasts and chat update automatically.");
                     if index==1 {
-                        youtube_broadcast(ui,account,&mut youtube_public,&mut youtube_draft,&mut self.thumbnail_picker,self.thumbnail_preview.as_ref());
+                        youtube_broadcast(ui,account,live,&mut youtube_draft,&mut self.thumbnail_picker,self.thumbnail_preview.as_ref());
                         return;
                     }
                     ui.label("Title");ui.text_edit_singleline(&mut account.title);
@@ -5590,8 +5535,7 @@ impl Studio {
                 if ui.add_enabled(!account.title.trim().is_empty(),egui::Button::new("Update title & category")).clicked(){account.send(crate::accounts::Command::Update{title:account.title.clone(),category:account.category.clone(),description:String::new()});}
             });});
         }
-        if youtube_public != self.stream_config.youtube_public || youtube_draft != self.stream_config.youtube_draft {
-            self.stream_config.youtube_public = youtube_public;
+        if youtube_draft != self.stream_config.youtube_draft {
             self.stream_config.youtube_draft = youtube_draft;
             self.save_stream_settings();
         }
