@@ -1,7 +1,10 @@
 impl Studio {
  fn update_widget_geometry(&mut self){
   let Some(canvas)=self.project.canvases.get(self.canvas)else{return};let Some(scene)=self.project.scene(canvas.scene)else{return};let selection=self.selections.get(&scene.id).cloned().unwrap_or_else(||self.layer.iter().copied().collect());
-  let dimensions:Vec<_>=selection.iter().filter_map(|&i|scene.layers.get(i)).map(|l|{let w=l.rect[2]*canvas.width as f32/(1.-l.crop[0]-l.crop[2]);let h=l.rect[3]*canvas.height as f32/(1.-l.crop[1]-l.crop[3]);let scale=960./w.max(h).max(1.);(l.source,(w*scale).round().clamp(96.,960.)as u32,(h*scale).round().clamp(96.,960.)as u32)}).collect();
+  let dimensions:Vec<_>=selection.iter().filter_map(|&i|scene.layers.get(i)).map(|l|{let w=l.rect[2]*canvas.width as f32/(1.-l.crop[0]-l.crop[2]);let h=l.rect[3]*canvas.height as f32/(1.-l.crop[1]-l.crop[3]);let mut scale=960./w.max(h).max(1.);
+   // A sports strip wider than 10:1 (a ticker across the whole video) grows wider rather than being squashed.
+   let strip=matches!(self.project.source(l.source).map(|s|&s.kind),Some(SourceKind::Widget(s))if s.kind==widgets::Kind::Sports);if strip&&h*scale<96.{scale=96./h.max(1.);}
+   (l.source,(w*scale).round().clamp(96.,if strip{3840.}else{960.})as u32,(h*scale).round().clamp(96.,960.)as u32)}).collect();
   for(id,w,h)in dimensions{if let Some(Source{kind:SourceKind::Widget(s),..})=self.project.sources.iter_mut().find(|s|s.id==id){s.layout_width=w;s.layout_height=h;}}
  }
 

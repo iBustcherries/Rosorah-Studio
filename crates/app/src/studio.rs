@@ -4006,6 +4006,17 @@ impl Studio {
                 "Use an Update widget action with text such as 'Go follow {user}!' This displays on the canvas; it does not post to chat.",
             );
         }
+        let mut stretch = None;
+        if next.kind == widgets::Kind::Sports {
+            ui.horizontal(|ui| {
+                if ui.button("Stretch across top").clicked() {
+                    stretch = Some(false);
+                }
+                if ui.button("Stretch across bottom").clicked() {
+                    stretch = Some(true);
+                }
+            });
+        }
         if next != *saved {
             let reshaped = next.kind == widgets::Kind::AlertBox && (saved.layout_width, saved.layout_height) != (next.layout_width, next.layout_height);
             self.project
@@ -4019,6 +4030,29 @@ impl Studio {
             }
             self.changed();
         }
+        if let Some(bottom) = stretch {
+            self.stretch_widget_across(id, bottom);
+        }
+    }
+    /// Makes this scene's layers of `source` a full-width bar at the top or bottom of the video.
+    fn stretch_widget_across(&mut self, source: Id, bottom: bool) {
+        let scene = self.project.canvases[self.canvas].scene;
+        let Some(layers) = self.project.scenes.iter_mut().find(|s| s.id == scene).map(|s| &mut s.layers) else { return };
+        let mut stretched = Vec::new();
+        for (index, layer) in layers.iter_mut().enumerate().filter(|(_, l)| l.source == source && !l.locked) {
+            // Keep a bar that's already thin; otherwise about a tenth of the video's height.
+            let height = layer.rect[3].min(0.1);
+            layer.rect = [0., if bottom { 1. - height } else { 0. }, 1., height];
+            stretched.push(index);
+        }
+        if stretched.is_empty() {
+            self.message = "Add this widget to the current scene (and unlock it) to stretch it".into();
+            return;
+        }
+        // Selected, so the widget's drawing size follows its new shape.
+        self.layer = stretched.last().copied();
+        self.selections.insert(scene, stretched);
+        self.changed();
     }
     /// Gives every layer showing `source` a 16:9 shape on its canvas, keeping its width and centre.
     fn fit_layers_to_16_9(&mut self, source: Id) {

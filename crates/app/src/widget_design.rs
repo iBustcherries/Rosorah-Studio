@@ -1752,6 +1752,12 @@ fn design_canvas(s: &Settings) -> Paint {
     let height = s.layout_height.clamp(96, 960);
     Paint { pixels: vec![0; (width * height * 4) as usize], width, height }
 }
+/// Sports can be a strip across the whole video, so it may be wider than other widgets.
+fn sports_canvas(s: &Settings) -> Paint {
+    let width = s.layout_width.clamp(96, 3840);
+    let height = s.layout_height.clamp(96, 960);
+    Paint { pixels: vec![0; (width * height * 4) as usize], width, height }
+}
 /// The text after the widget's label line.
 fn body_of<'a>(s: &Settings, text: &'a str) -> &'a str {
     let body = text.strip_prefix(&s.label).unwrap_or(text).trim_start_matches([':', '\n', ' ']);
@@ -3082,9 +3088,17 @@ fn polished_info(s: &Settings, text: &str, elapsed: f32) -> Frame {
 
 fn responsive_sports(s: &Settings, text: &str, elapsed: f32) -> Frame {
     let l = Look::new(s);
-    let mut p = design_canvas(s);
+    let mut p = sports_canvas(s);
     let (header, body) = text.split_once('\n').unwrap_or((text, ""));
-    let area = l.panel(&mut p, header, false);
+    // A strip across the video: the heading sits at the left so the scores get the full height.
+    let strip = p.width >= p.height * 8;
+    let mut area = l.panel(&mut p, if strip { "" } else { header }, false);
+    if strip && !header.is_empty() {
+        let tag = (area.h * 0.3).clamp(10., 22.);
+        let w = l.width(Role::Label, header, tag).min(area.w * 0.25);
+        l.text(&mut p, Role::Label, header, area.x + 4., area.y + area.h / 2. + tag * 0.36, tag, l.sec, w);
+        area = area.inset(w + 28., 0., 0., 0.);
+    }
     let fg = if l.retro_window() { l.field_fg } else { l.fg };
     let size = (s.font_size as f32).min(area.h * 0.45).clamp(14., 64.);
     if s.sports.layout == ScoreLayout::Ticker {
@@ -3093,7 +3107,7 @@ fn responsive_sports(s: &Settings, text: &str, elapsed: f32) -> Frame {
         let cycle = length + area.w * 0.2;
         let offset = (elapsed * s.sports.speed as f32) % cycle.max(1.);
         let first = if s.sports.rightward { offset - cycle } else { -offset };
-        let mut clip = design_canvas(s);
+        let mut clip = sports_canvas(s);
         for x in [first, first + cycle] {
             l.text(&mut clip, Role::Title, body, area.x + x, base, size, fg, length + 2.);
         }
@@ -3120,12 +3134,17 @@ fn responsive_sports(s: &Settings, text: &str, elapsed: f32) -> Frame {
     }
     let rows: Vec<&str> = body.lines().take(5).collect();
     let row_h = area.h / rows.len().max(1) as f32;
+    // In a strip the games sit side by side instead of stacked.
+    let col_w = area.w / rows.len().max(1) as f32;
     for (i, row) in rows.iter().enumerate() {
-        let y = area.y + i as f32 * row_h;
         let parts: Vec<&str> = row.split(" · ").collect();
         let (league, main) = if parts.len() > 1 { (parts[0], parts[1]) } else { ("", *row) };
         let status = parts.iter().skip(2).copied().collect::<Vec<_>>().join(" · ");
-        let card = Area { x: area.x, y: y + 3., w: area.w, h: row_h - 6. };
+        let card = if strip {
+            Area { x: area.x + i as f32 * col_w + 3., y: area.y, w: col_w - 6., h: area.h }
+        } else {
+            Area { x: area.x, y: area.y + i as f32 * row_h + 3., w: area.w, h: row_h - 6. }
+        };
         if rows.len() > 1 {
             p.fill_rr(card.x, card.y, card.w, card.h, (l.radius * 0.5).min(10.), l.surface, fade(l.surface, 0.6));
         }
