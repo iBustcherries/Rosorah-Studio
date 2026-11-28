@@ -95,6 +95,8 @@ struct Token {
 pub struct Choice {
     pub id: String,
     pub name: String,
+    /// A category's picture (a game's box art), when the platform has one.
+    pub art: String,
 }
 /// A moderation action from the chat panel. `user` is the platform login/username the
 /// chat page exposed; `message` is the platform message id where one is known (YouTube).
@@ -206,6 +208,8 @@ pub struct Account {
     pub category: String,
     pub category_query: String,
     pub categories: Vec<Choice>,
+    /// The channel's category as the platform last reported it or Rosorah last set it.
+    pub current_category: Choice,
     pub broadcasts: Vec<Choice>,
     pub broadcast: String,
     pub name: String,
@@ -250,6 +254,7 @@ impl Account {
             category: String::new(),
             category_query: String::new(),
             categories: vec![],
+            current_category: Choice::default(),
             broadcasts: vec![],
             broadcast: String::new(),
             name: String::new(),
@@ -474,7 +479,13 @@ impl Account {
                     self.title = title;
                     self.category = category;
                 }
-                Event::Categories(v) => self.categories = v,
+                Event::Categories(v) => {
+                    // Search results replace the list; the channel's own category is kept apart.
+                    if let Some(c) = v.iter().find(|c| c.id == self.category) {
+                        self.current_category = c.clone();
+                    }
+                    self.categories = v;
+                }
                 Event::Broadcasts(v) => self.broadcasts = v,
                 Event::Chat(m) => {
                     feed.push(m);

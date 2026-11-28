@@ -32,6 +32,8 @@ fn refresh_channel(client: &Client, token: &Token, tx: &mpsc::SyncSender<Event>)
         let _ = tx.send(Event::Categories(vec![Choice {
             id: category_id,
             name: channel["category"]["name"].as_str().unwrap_or_default().into(),
+            art: thumbnail(&channel["category"]),
+            ..Default::default()
         }]));
     }
     let stream = &channel["stream"];
@@ -103,6 +105,12 @@ fn moderate(client: &Client, token: &Token, channel: u64, events: &kick_events::
     Ok(())
 }
 
+/// A Kick category's picture: a plain address, or one inside an object, depending on the API version.
+fn thumbnail(category: &Value) -> String {
+    let url = category["thumbnail"].as_str().or(category["thumbnail"]["url"].as_str()).or(category["thumbnail"]["src"].as_str());
+    url.filter(|u| crate::avatars::safe(u)).unwrap_or_default().into()
+}
+
 fn search_categories(client: &Client, token: &Token, query: &str) -> Result<Vec<Choice>> {
     let query = query.trim();
     ensure!(!query.is_empty(), "Enter a category to search for");
@@ -110,6 +118,8 @@ fn search_categories(client: &Client, token: &Token, query: &str) -> Result<Vec<
         value["data"].as_array().into_iter().flatten().filter_map(|c| Some(Choice {
             id: c["id"].as_u64()?.to_string(),
             name: c["name"].as_str()?.into(),
+            art: thumbnail(c),
+            ..Default::default()
         })).take(30).collect()
     };
     // Kick's v1 search is deprecated; v2 matches by name (3+ characters). v1 stays as the fallback

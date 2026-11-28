@@ -7,6 +7,7 @@ mod audio_fx;
 mod automations;
 mod automation_preview;
 mod backups;
+mod box_art;
 mod profiles;
 mod alert_guide;
 mod alert_samples;
