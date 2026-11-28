@@ -7798,6 +7798,8 @@ impl eframe::App for Studio {
         let preview_active = !minimized && (self.automation_editor.preview_open ||
             (self.page == Page::Studio && (self.workspace.contains(Panel::Preview) || self.workspace.contains(Panel::Vertical))));
         self.captures.set_preview_active(preview_active);
+        let background = !ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        self.captures.set_preview_background(background);
         self.continuous_edit = ctx.input(|i| i.pointer.is_decidedly_dragging());
         self.project_tools(ctx);
         self.layer_tools_windows(ctx);
@@ -8387,7 +8389,7 @@ impl eframe::App for Studio {
         if preview_active && self.gpu.as_ref().is_some_and(|g| g.animating()) {
             self.preview_size = [0, 0];
             self.vertical_size = [0, 0];
-            ctx.request_repaint_after(Duration::from_millis(16));
+            ctx.request_repaint_after(if background { crate::capture::BACKGROUND_PREVIEW } else { Duration::from_millis(16) });
         }
         let accent = self.accent();
         let ink = crate::appearance::current().on_accent.unwrap_or(Color32::from_rgb(56, 30, 114));

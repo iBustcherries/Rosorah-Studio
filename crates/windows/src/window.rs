@@ -164,9 +164,15 @@ fn graphics_process(pid: u32) -> bool {
         }
     }
 }
-fn automatic() -> Option<Window> {
+/// The foreground window when it's a game to capture. None when it isn't, or when it's `current`,
+/// the game already being captured: that one was checked when it was picked, and checking again
+/// would list the game's modules twice a second while it plays.
+fn automatic(current: Option<&Window>) -> Option<Window> {
     unsafe {
         let hwnd = GetForegroundWindow();
+        if current.is_some_and(|w| w.handle == hwnd.0 as usize) {
+            return None;
+        }
         let w = inspect(hwnd)?;
         if crate::capture_policy::excluded(&w.process.name) { return None; }
         if IsIconic(hwnd).as_bool() {
@@ -358,6 +364,12 @@ impl Drop for Session {
     }
 }
 impl Session {
+    /// Asks Windows for frames no closer together than `gap`. Without it Windows copies out every
+    /// frame the game shows (hundreds a second in a shooter), most of which are never taken.
+    /// Windows 11 24H2 and later; older Windows keeps delivering every frame.
+    fn pace(&self, gap: Duration) {
+        let _ = self.session.SetMinUpdateInterval(windows::Foundation::TimeSpan { Duration: (gap.as_nanos() / 100) as i64 });
+    }
     /// `client`: keep only the window's own picture, without title bar and borders.
     fn open(window: &Window, cursor: bool, gpu: Option<Adapter>, client: bool) -> Result<Self> {
         unsafe {
@@ -778,7 +790,7 @@ impl Backend for WindowBackend {
         while !*cancel.borrow() && cancel.has_changed().is_ok() {
             if auto && checked.elapsed() >= Duration::from_millis(500) {
                 checked = Instant::now();
-                if let Some(w) = automatic() {
+                if let Some(w) = automatic(selected.as_ref()) {
                     if selected
                         .as_ref()
                         .is_none_or(|old| old.handle != w.handle || old.process != w.process)
@@ -817,7 +829,10 @@ impl Backend for WindowBackend {
                         continue;
                     }
                     match Session::open(w, options.cursor, self.gpu, auto) {
-                        Ok(s) => session = Some(s),
+                        Ok(s) => {
+                            s.pace(gap);
+                            session = Some(s);
+                        }
                         Err(e) if auto => {
                             output.waiting(&format!("Can't capture {} yet ({e:#}); trying again", w.title));
                             retry_at = Instant::now() + Duration::from_millis(750);
@@ -903,6 +918,7 @@ impl Backend for MonitorBackend {
         let _apartment = Apartment;
         let mut session = Session::open_monitor(&self.id, options.cursor, self.gpu)?;
         let gap = min_gap(options.fps);
+        session.pace(gap);
         let mut last = Instant::now() - gap;
         output.connecting();
         while !*cancel.borrow() && cancel.has_changed().is_ok() {
