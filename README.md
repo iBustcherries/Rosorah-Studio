@@ -9,23 +9,18 @@ scenes, multistreaming, unified chat, alerts and automations live in one app.
 **[Download the latest release](https://github.com/iBustcherries/RosorahStudio-releases/releases/latest)**
 · Windows 10/11 installer, Fedora `.rpm`, Ubuntu/Debian `.deb`
 
-## What's new in 0.58.0
+## What's new in 0.59.0
+
+- **Change your category right under the stream title:** the Stream panel shows your Twitch and
+  Kick category with its box art. Search as you type, and one click sets the game on both
+  platforms at once, keeping your title.
+
+## 0.58.0
 
 - **Lighter while you play:** while a game is focused, Rosorah's preview redraws at most 30
   times a second instead of on every captured frame, and Windows game capture no longer copies
   out every frame of a high frame rate game (Windows 11 24H2+). Your stream is unchanged; the
   game gets more of your graphics card.
-
-## 0.57.0
-
-- **Report a bug from inside Rosorah:** Help → **Report a bug…** sends what went wrong to the
-  developer. After a crash, a PC freeze or a stream disconnect, Rosorah offers to send a report
-  (never while you're live), or sends them itself if you turn that on in Settings → Advanced.
-  Reports never include stream keys, passwords or chat messages.
-- **Game capture no longer drops out (Windows):** automatic game capture keeps retrying after an
-  error, a new match loading or anti-cheat (VALORANT's Vanguard), instead of stopping for good.
-- **Stream title and game changes say whether they worked** on each platform, with fixes for
-  Twitch, Kick and YouTube. Streams also ride out slow frames and short network hiccups.
 
 ## Screenshots
 
