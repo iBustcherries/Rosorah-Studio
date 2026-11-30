@@ -856,6 +856,8 @@ impl Stream {
             .map(|(e, v)| format!("{}: {}", e.canvas.name, v.details))
             .collect::<Vec<_>>()
             .join("\n");
+        // Each video checks its encoder; one message is enough.
+        view.warning = views.iter().map(|v| v.warning.clone()).find(|w| !w.is_empty()).unwrap_or_default();
         view.encoder = self
             .engines()
             .zip(&views)

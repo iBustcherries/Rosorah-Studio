@@ -21,6 +21,10 @@ enum Acceleration {
     Nvenc,
     #[cfg(windows)]
     Amf,
+    /// Intel Quick Sync. Offered on Windows only (Linux reaches Intel through VA-API), but built
+    /// everywhere so its arguments are checked.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Qsv,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Codecs {
@@ -52,6 +56,7 @@ impl Codecs {
             Acceleration::Nvenc => "Hardware · NVIDIA NVENC".into(),
             #[cfg(windows)]
             Acceleration::Amf => "Hardware · AMD AMF".into(),
+            Acceleration::Qsv => "Hardware · Intel Quick Sync".into(),
             Acceleration::Vaapi { device, low_power } => {
                 let node = device.file_name().unwrap_or_default().to_string_lossy();
                 let vendor = std::fs::read_to_string(
@@ -135,6 +140,10 @@ impl Codecs {
                 // AMF's low latency mode ignores -g and makes only the first frame a keyframe;
                 // Twitch and Kick never show a stream without one every 2 s (YouTube does).
                 Acceleration::Amf => { cmd.args(["-pix_fmt","nv12","-usage","lowlatency","-quality","balanced","-rc","cbr","-forced_idr","1","-force_key_frames","expr:gte(t,n_forced*2)"]); }
+                // Constant bitrate (the maximum equals the target); every keyframe is an IDR frame.
+                Acceleration::Qsv => {
+                    cmd.args(["-pix_fmt", "nv12", "-preset", "veryfast", "-async_depth", "1"]);
+                }
                 Acceleration::Software => {
                     cmd.args([
                         "-pix_fmt",
@@ -207,6 +216,11 @@ impl Codecs {
                 // -g alone gives one keyframe per file in low latency mode (see the stream arguments).
                 cmd.args(["-pix_fmt","nv12","-usage","lowlatency","-quality","balanced","-rc","cqp","-qp_i","23","-qp_p","23","-bf","0","-forced_idr","1","-force_key_frames","expr:gte(t,n_forced*2)","-g"]).arg((fps*2).to_string());
             }
+            // -q:v picks constant QP.
+            Acceleration::Qsv => {
+                cmd.args(["-pix_fmt", "nv12", "-preset", "veryfast", "-q:v", "23", "-bf", "0", "-async_depth", "1", "-g"])
+                    .arg((fps * 2).to_string());
+            }
             Acceleration::Software => {
                 // x264 takes NV12 as it is; the other software encoders want planar 4:2:0.
                 cmd.args(["-pix_fmt", if self.video == "libx264" { "nv12" } else { "yuv420p" }]);
@@ -239,6 +253,23 @@ impl Codecs {
 pub(super) struct Selection {
     pub codecs: Codecs,
     pub details: String,
+    /// Something to fix for a better encoder (an outdated driver); empty when there's nothing.
+    pub warning: String,
+}
+/// When a graphics card's encoder failed only because its driver is too old, what to do about it.
+/// FFmpeg says so for NVENC; AMF gives no such message for H.264.
+fn driver_advice(codecs: &Codecs, error: &str) -> Option<String> {
+    if codecs.acceleration != Acceleration::Nvenc
+        || !(error.contains("required nvenc API version") || error.contains("minimum required Nvidia driver"))
+    {
+        return None;
+    }
+    let needed = error
+        .split("minimum required Nvidia driver for nvenc is ")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .map_or(String::new(), |v| format!(" (it needs {v} or newer)"));
+    Some(format!("Your NVIDIA driver is too old for its video encoder{needed}. Update it from nvidia.com or the NVIDIA app, then start again."))
 }
 fn has_encoder(text: &str, name: &str) -> bool {
     text.lines()
@@ -335,6 +366,7 @@ fn rank(codecs: &Codecs, gpus: &[Gpu]) -> (i32, Option<String>) {
         Acceleration::Nvenc => best(NVIDIA),
         #[cfg(windows)]
         Acceleration::Amf => best(AMD),
+        Acceleration::Qsv => best(INTEL),
         Acceleration::Vaapi { device, .. } => node_ids(device).and_then(|(vendor, id)| gpus.iter().find(|g| g.vendor == vendor && g.device == id)),
     };
     gpu.map_or((1, None), |g| (g.score(), Some(g.name.clone())))
@@ -380,6 +412,10 @@ fn choose(
         if has_encoder(text, "h264_amf") {
             candidates.push(Codecs { stream_kbps:None, video:"h264_amf", audio, acceleration:Acceleration::Amf });
         }
+        #[cfg(windows)]
+        if has_encoder(text, "h264_qsv") {
+            candidates.push(Codecs { stream_kbps: None, video: "h264_qsv", audio, acceleration: Acceleration::Qsv });
+        }
         if has_encoder(text, "h264_nvenc") {
             candidates.push(Codecs {
                 stream_kbps: None,
@@ -407,6 +443,7 @@ fn choose(
             details.push(format!("{}: {name} has an older encoder, so software is tried first.", c.label()));
         }
     }
+    let mut advice = None;
     for codecs in candidates {
         ensure!(!cancelled(), "Recording cancelled before it started");
         report(&format!("Checking {}…", codecs.label()));
@@ -422,20 +459,26 @@ fn choose(
                     "Encoder check passed."
                 };
                 details.insert(0, format!("{}\n{label}", codecs.label()));
+                let warning = advice.map_or(String::new(), |a| format!("{a} Using {} until then.", codecs.label()));
+                if !warning.is_empty() {
+                    details.insert(0, warning.clone());
+                }
                 return Ok(Selection {
                     codecs,
                     details: details.join("\n"),
+                    warning,
                 });
             }
-            Err(e) => details.push(format!(
-                "{}: {}",
-                codecs.label(),
-                format!("{e:#}").chars().take(1800).collect::<String>()
-            )),
+            Err(e) => {
+                let error = format!("{e:#}");
+                advice = advice.or_else(|| driver_advice(&codecs, &error));
+                details.push(format!("{}: {}", codecs.label(), error.chars().take(1800).collect::<String>()));
+            }
         }
     }
     bail!(
-        "No working recording encoder found.\n{}",
+        "No working recording encoder found.\n{}{}",
+        advice.map_or(String::new(), |a| format!("{a}\n")),
         details.join("\n")
     )
 }
@@ -484,7 +527,7 @@ pub(super) fn select_stream(
         .filter(|line| {
             matches!(
                 line.split_whitespace().nth(1),
-                Some("aac" | "h264_vaapi" | "h264_nvenc" | "h264_amf" | "libx264")
+                Some("aac" | "h264_vaapi" | "h264_nvenc" | "h264_amf" | "h264_qsv" | "libx264")
             )
         })
         .collect::<Vec<_>>()
@@ -977,6 +1020,42 @@ mod tests {
         // A current card keeps NVENC first.
         let selection = choose(ENCODERS, &[], &[gpu(NVIDIA, "NVIDIA GeForce RTX 5060 Ti", true)], RecordingEncoder::Auto, |_| Ok(()), || false, |_| {}).unwrap();
         assert_eq!(selection.codecs.acceleration, Acceleration::Nvenc);
+    }
+    #[test]
+    fn outdated_nvidia_driver_is_named_when_software_takes_over() {
+        let selection = choose(
+            ENCODERS,
+            &[],
+            &[gpu(NVIDIA, "NVIDIA GeForce RTX 3060", true)],
+            RecordingEncoder::Auto,
+            |c| match c.acceleration {
+                Acceleration::Nvenc => bail!("FFmpeg encoder check failed (exit code: 1): [h264_nvenc @ 0x1] Driver does not support the required nvenc API version. Required: 13.0 Found: 12.1\n[h264_nvenc @ 0x1] The minimum required Nvidia driver for nvenc is 570.0 or newer"),
+                _ => Ok(()),
+            },
+            || false,
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(selection.codecs, Codecs::software("libx264", "aac"));
+        assert_eq!(selection.warning, "Your NVIDIA driver is too old for its video encoder (it needs 570.0 or newer). Update it from nvidia.com or the NVIDIA app, then start again. Using Software · H.264 + AAC until then.");
+        assert!(selection.details.starts_with("Your NVIDIA driver is too old"));
+        // Other failures (no NVIDIA card, say) aren't the driver's age.
+        let selection = choose(ENCODERS, &[], &[], RecordingEncoder::Auto, |c| if c.hardware() { bail!("Cannot load libnvidia-encode.so.1") } else { Ok(()) }, || false, |_| {}).unwrap();
+        assert!(selection.warning.is_empty());
+    }
+    #[test]
+    fn quick_sync_streams_at_constant_bitrate_and_records_at_constant_quality() {
+        let qsv = Codecs { stream_kbps: Some(6000), video: "h264_qsv", audio: "aac", acceleration: Acceleration::Qsv };
+        let args = |c: &Codecs| {
+            let mut cmd = Command::new("ffmpeg");
+            c.video_args(&mut cmd, 60);
+            cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>().join(" ")
+        };
+        let stream = args(&qsv);
+        assert!(stream.contains("-b:v 6000k -minrate 6000k -maxrate 6000k") && stream.contains("-g 120") && stream.contains("-preset veryfast"), "{stream}");
+        let record = args(&Codecs { stream_kbps: None, ..qsv });
+        assert!(record.contains("-q:v 23") && record.contains("-g 120") && !record.contains("-b:v"), "{record}");
+        assert_eq!(rank(&Codecs::software("libx264", "aac"), &[]).0, 0);
     }
     #[test]
     fn cancel_stops_selection_without_trying_another_encoder() {

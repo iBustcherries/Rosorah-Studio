@@ -52,6 +52,8 @@ pub struct View {
     pub elapsed: Duration,
     pub encoder: String,
     pub details: String,
+    /// Something to fix for a better encoder (an outdated driver), shown once as a message.
+    pub warning: String,
     pub path: PathBuf,
     pub result: Option<Result<PathBuf, String>>,
 }
@@ -416,6 +418,7 @@ impl Recording {
                 elapsed: Duration::ZERO,
                 encoder: String::new(),
                 details: String::new(),
+                warning: String::new(),
                 path: path.clone(),
                 result: None,
             }),
@@ -696,10 +699,14 @@ fn run(
         #[cfg(windows)]
         Output::WindowsCamera(_) => unreachable!(),
         Output::Ndi(_) | Output::Spout(_) => unreachable!(),
-        Output::Camera(_) => Ok(encoding::Selection { codecs: encoding::Codecs::software("rawvideo", "pcm_f32le"), details: "Virtual camera (no encoding)".into() }),
+        Output::Camera(_) => Ok(encoding::Selection { codecs: encoding::Codecs::software("rawvideo", "pcm_f32le"), details: "Virtual camera (no encoding)".into(), warning: String::new() }),
     }?;
     let codec = selection.codecs;
-    s.view.lock().unwrap().details = selection.details.clone();
+    {
+        let mut view = s.view.lock().unwrap();
+        view.details = selection.details.clone();
+        view.warning = selection.warning.clone();
+    }
     crate::capture_log::event(format!("Recording encoder: {}", selection.details));
     ensure!(
         s.end.lock().unwrap().is_none(),

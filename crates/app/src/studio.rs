@@ -986,6 +986,8 @@ pub struct Studio {
     stream_config: crate::streaming::Config,
     stream_error: String,
     stream_details: String,
+    /// The last encoder warning shown, so each shows once.
+    encoder_warning: String,
     show_stream_keys: bool,
     /// Profile to start after this window closes.
     restart_profile: Option<String>,
@@ -1471,6 +1473,7 @@ impl Studio {
             stream_config,
             stream_error,
             stream_details: String::new(),
+            encoder_warning: String::new(),
             show_stream_keys: false,
             restart_profile: None,
             profile_name: String::new(),
@@ -3156,6 +3159,16 @@ impl Studio {
                 stream.stop();
                 self.replay_stopping.push(stream);
             }
+    }
+    /// Says once when a stream or recording uses a lesser encoder because of something fixable.
+    fn encoder_warning_tick(&mut self) {
+        let views = self.live_stream.as_ref().map(|s| s.view()).into_iter().chain(self.live_recording.as_ref().map(|r| r.view()));
+        if let Some(warning) = views.map(|v| v.warning).find(|w| !w.is_empty())
+            && warning != self.encoder_warning
+        {
+            self.encoder_warning = warning.clone();
+            self.tell(warning);
+        }
     }
     /// Keeps the replay buffer fed: from the stream while live, otherwise from an encoder of its own.
     fn replay_tick(&mut self) {
@@ -8856,6 +8869,7 @@ impl eframe::App for Studio {
         self.projector_windows(ctx);
         self.hotkeys_tick(ctx);
         self.replay_tick();
+        self.encoder_warning_tick();
         self.remote_tick();
         self.loading_screen(ctx);
         if self.automation_editor.preview_open {
