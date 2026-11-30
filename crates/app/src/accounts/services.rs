@@ -8,6 +8,12 @@ use broadcast::stream_with_key;
 const YT: &str = "https://www.googleapis.com/youtube/v3/";
 const TW: &str = "https://api.twitch.tv/helix/";
 
+/// Twitch's box art address at the size the category list shows (2× for sharp screens). Search
+/// results come at 52×72 and other lists with a {width}x{height} template.
+fn box_art(url: &str) -> String {
+    url.replace("{width}x{height}", "104x144").replace("-52x72.", "-104x144.")
+}
+
 /// Every emote the signed-in Twitch user can send (needs user:read:emotes): their own channel's
 /// first, then Twitch's global set, then other channels'.
 pub(super) fn twitch_emotes(client: &Client, config: &ClientConfig, token: &Token, user: &str) -> Result<Vec<crate::chat_render::Emote>> {
@@ -251,6 +257,20 @@ impl Session {
             .request(method, format!("{TW}{path}"))
             .header("Client-Id", &config.id)
             .bearer_auth(&token.access)
+    }
+    /// Adds box art to Twitch categories that came without it (the channel's own category).
+    /// A category still works without its picture.
+    fn add_box_art(&self, client: &Client, config: &ClientConfig, token: &Token, games: &mut [Choice]) {
+        let ids: Vec<(&str, &str)> = games.iter().take(100).map(|g| ("id", g.id.as_str())).collect();
+        let Ok(v) = json(self.twitch(client, config, token, reqwest::Method::GET, "games").query(&ids)) else {
+            return;
+        };
+        for game in v["data"].as_array().into_iter().flatten() {
+            let Some(id) = game["id"].as_str() else { continue };
+            if let Some(choice) = games.iter_mut().find(|g| g.id == id) {
+                choice.art = box_art(game["box_art_url"].as_str().unwrap_or_default());
+            }
+        }
     }
     fn yt(
         &self,
@@ -647,10 +667,15 @@ impl Session {
                         item["game_id"].as_str().unwrap_or("").into(),
                         String::new(),
                     ));
-                    let _ = tx.send(Event::Categories(vec![Choice {
+                    let mut current = vec![Choice {
                         id: item["game_id"].as_str().unwrap_or("").into(),
                         name: item["game_name"].as_str().unwrap_or("No category").into(),
-                    }]));
+                        ..Default::default()
+                    }];
+                    if !current[0].id.is_empty() {
+                        self.add_box_art(client, config, token, &mut current);
+                    }
+                    let _ = tx.send(Event::Categories(current));
                     let v = json(
                         self.twitch(client, config, token, M::GET, "streams/key")
                             .query(&[("broadcaster_id", self.id.as_str())]),
@@ -685,6 +710,7 @@ impl Session {
                             Some(Choice {
                                 id: v["id"].as_str()?.into(),
                                 name: v["snippet"]["title"].as_str()?.into(),
+                                ..Default::default()
                             })
                         })
                         .collect();
@@ -702,6 +728,7 @@ impl Session {
                             Some(Choice {
                                 id: v["id"].as_str()?.into(),
                                 name: v["snippet"]["title"].as_str()?.into(),
+                                ..Default::default()
                             })
                         })
                         .collect();
@@ -725,6 +752,8 @@ impl Session {
                         Some(Choice {
                             id: v["id"].as_str()?.into(),
                             name: v["name"].as_str()?.into(),
+                            art: box_art(v["box_art_url"].as_str().unwrap_or_default()),
+                            ..Default::default()
                         })
                     })
                     .collect();
@@ -742,10 +771,15 @@ impl Session {
                     "Title is empty or too long"
                 );
                 if self.platform == Platform::Twitch {
+                    // An empty game_id tells Twitch to clear the game, so it's left out when unknown.
+                    let mut body = j!({"title":title});
+                    if !category.is_empty() {
+                        body["game_id"] = j!(category);
+                    }
                     json(
                         self.twitch(client, config, token, M::PATCH, "channels")
                             .query(&[("broadcaster_id", &self.id)])
-                            .json(&j!({"title":title,"game_id":category})),
+                            .json(&body),
                     )?;
                 } else {
                     ensure!(
@@ -768,7 +802,9 @@ impl Session {
                         )?;
                     }
                 }
+                let _ = tx.send(Event::Metadata(title.trim().into(), category, description));
                 let _ = tx.send(Event::Status("Stream title and category updated".into()));
+                let _ = tx.send(Event::Notice(format!("{}: stream title and category updated", self.platform.name())));
             }
         }
         Ok(())
@@ -822,15 +858,23 @@ impl Session {
                 keyed = true;
             }
         }
-        self.bound_stream = item["contentDetails"]["boundStreamId"]
-            .as_str()
-            .unwrap_or("")
-            .into();
+        let bound = item["contentDetails"]["boundStreamId"].as_str().unwrap_or("");
+        // Discovery selects the same broadcast again while it has no live chat; that must not put
+        // YouTube's saved title back over one being edited, nor replace the status line every minute.
+        let fresh = self.broadcast != id || self.bound_stream != bound;
+        let chat_id = item["snippet"]["liveChatId"].as_str().unwrap_or("");
+        let new_chat = self.chat_id != chat_id;
+        self.bound_stream = bound.into();
         self.broadcast = id;
         let _ = tx.try_send(Event::Selected(self.broadcast.clone()));
-        self.chat_id = item["snippet"]["liveChatId"].as_str().unwrap_or("").into();
-        self.page.clear();
-        self.next_poll = Instant::now();
+        self.chat_id = chat_id.into();
+        if fresh || new_chat {
+            self.page.clear();
+            self.next_poll = Instant::now();
+        }
+        if !fresh {
+            return Ok(());
+        }
         let v = json(
             self.yt(client, token, reqwest::Method::GET, "videos")
                 .query(&[("part", "snippet"), ("id", self.broadcast.as_str())]),
@@ -890,6 +934,12 @@ pub(super) fn updated_video(item: &Value, title: &str, category: &str, descripti
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn box_art_is_asked_for_at_list_size() {
+        assert_eq!(box_art("https://static-cdn.jtvnw.net/ttv-boxart/460630_IGDB-52x72.jpg"), "https://static-cdn.jtvnw.net/ttv-boxart/460630_IGDB-104x144.jpg");
+        assert_eq!(box_art("https://static-cdn.jtvnw.net/ttv-boxart/460630_IGDB-{width}x{height}.jpg"), "https://static-cdn.jtvnw.net/ttv-boxart/460630_IGDB-104x144.jpg");
+        assert_eq!(box_art(""), "");
+    }
     #[test]
     fn title_update_preserves_existing_editable_snippet() {
         let item = j!({"id":"video","snippet":{"title":"old","categoryId":"1","description":"keep","tags":["a"],"defaultLanguage":"en","thumbnails":{"default":{}},"channelId":"owner"}});

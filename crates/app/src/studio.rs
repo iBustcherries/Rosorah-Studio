@@ -653,6 +653,55 @@ fn card() -> egui::Frame {
 fn note(ui: &mut egui::Ui, text: impl Into<String>) {
     ui.label(RichText::new(text).small().color(muted()));
 }
+/// A category name reduced to letters and digits, for matching the same game across platforms.
+fn category_key(name: &str) -> String {
+    name.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+/// The same game, allowing one platform to add a publisher in front ("Tom Clancy's Rainbow Six
+/// Siege" and "Rainbow Six Siege").
+fn same_key(a: &str, b: &str) -> bool {
+    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    short == long || (short.len() >= 8 && long.ends_with(short))
+}
+fn same_category(a: &str, b: &str) -> bool {
+    same_key(&category_key(a), &category_key(b))
+}
+/// A game in the category picker: box art and name. With `pick` it's a button; true when clicked.
+fn category_card(ui: &mut egui::Ui, game: &crate::accounts::Choice, tag: &str, pick: bool) -> bool {
+    let (art_width, art_height) = if pick { (39., 54.) } else { (30., 42.) };
+    let sense = if pick { egui::Sense::click() } else { egui::Sense::hover() };
+    let card = ui.scope_builder(egui::UiBuilder::new().sense(sense), |ui| {
+        egui::Frame::new().inner_margin(4).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let size = egui::vec2(art_width, art_height);
+                match crate::box_art::get(ui.ctx(), &game.art) {
+                    Some(texture) => {
+                        ui.add(egui::Image::new((texture.id(), size)).corner_radius(3));
+                    }
+                    None => {
+                        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                        ui.painter().rect_filled(rect, 3, ui.visuals().faint_bg_color);
+                    }
+                }
+                ui.vertical(|ui| {
+                    ui.add(egui::Label::new(RichText::new(&game.name).strong()).wrap());
+                    if !tag.is_empty() {
+                        note(ui, tag);
+                    }
+                });
+            });
+        });
+    });
+    let response = card.response;
+    if !pick {
+        return false;
+    }
+    if response.hovered() {
+        ui.painter().rect_stroke(response.rect, 6, egui::Stroke::new(1.5_f32, ui.visuals().selection.bg_fill), egui::StrokeKind::Inside);
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     Studio,
@@ -723,8 +772,24 @@ pub struct Studio {
     /// When the microphone was last heard, for the Go live checklist.
     mic_heard: Option<Instant>,
     report_open: bool,
+    /// Crash, disconnect and bug reports waiting for an answer or being sent.
+    reports: crate::crash_report::Outbox,
+    /// Help > Report a bug: what went wrong, how to reach the person, and whether the log goes too.
+    bug_text: String,
+    bug_contact: String,
+    bug_details: bool,
+    /// Each stream destination's phase last frame, to notice one dropping.
+    destination_phases: Vec<crate::streaming::Phase>,
+    disconnect_reports: u32,
     /// The stream title being typed in the Stream panel.
     title_draft: String,
+    /// The platforms' title when the draft last followed it.
+    title_synced: String,
+    /// The category search typed in the Stream panel, the search last sent, and when the text last
+    /// changed (a search goes out once typing pauses).
+    category_draft: String,
+    category_searched: String,
+    category_typed: Instant,
     /// No saved project existed at start, so the setup guide may replace the demo scenes.
     first_run: bool,
     toast: Option<Toast>,
@@ -1049,6 +1114,10 @@ impl Studio {
             .insert(egui::TextStyle::Heading, egui::FontId::proportional(20.));
         cc.egui_ctx.set_style(style);
         let render_state = cc.wgpu_render_state.clone();
+        if let Some(state) = &render_state {
+            let info = state.adapter.get_info();
+            crate::capture_log::event(format!("Graphics card: {} ({:?}, driver {} {})", info.name, info.backend, info.driver, info.driver_info));
+        }
         let (gpu, gpu_error) = match &render_state {
             Some(state) => (
                 Some(Compositor::from_device(
@@ -1210,7 +1279,17 @@ impl Studio {
             go_live_open: false,
             mic_heard: None,
             report_open: false,
+            reports: Default::default(),
+            bug_text: String::new(),
+            bug_contact: String::new(),
+            bug_details: true,
+            destination_phases: Vec::new(),
+            disconnect_reports: 0,
             title_draft: String::new(),
+            title_synced: String::new(),
+            category_draft: String::new(),
+            category_searched: String::new(),
+            category_typed: Instant::now(),
             first_run,
             toast: None,
             recovering,
@@ -1993,8 +2072,9 @@ impl Studio {
             self.page = Page::Studio;
             ui.close();
         }
-        if ui.button("Report a problem…").clicked() {
+        if ui.button("Report a bug…").on_hover_text("Tell the developer what went wrong").clicked() {
             self.report_open = true;
+            *self.reports.sending.lock().unwrap() = crate::crash_report::Sending::Idle;
             ui.close();
         }
         if ui.button("Check for updates…").clicked() {
@@ -4792,8 +4872,29 @@ impl Studio {
         let Some(stream) = &self.live_stream else {
             return;
         };
+        // A destination that was sending and dropped: logged, and a report put aside (at most
+        // two per stream, so a flaky connection doesn't make dozens).
+        let destinations = stream.destinations();
+        for (index, dest) in destinations.iter().enumerate() {
+            let before = self.destination_phases.get(index).copied();
+            if before == Some(dest.phase) {
+                continue;
+            }
+            crate::capture_log::event(format!("Stream to {}: {} {}", dest.name, dest.phase.label(), dest.detail));
+            if before == Some(crate::streaming::Phase::Sending)
+                && matches!(dest.phase, crate::streaming::Phase::Reconnecting | crate::streaming::Phase::Failed)
+                && dest.path.is_none()
+                && self.disconnect_reports < 2
+            {
+                self.disconnect_reports += 1;
+                crate::crash_report::disconnect(&dest.name, &dest.detail);
+            }
+        }
+        self.destination_phases = destinations.iter().map(|d| d.phase).collect();
         let view = stream.view();
         if let Some(result) = view.result {
+            self.destination_phases.clear();
+            self.disconnect_reports = 0;
             self.stream_details = view.details;
             for dest in stream.destinations() {
                 if let Some(path) = dest.path {
@@ -5116,6 +5217,7 @@ impl Studio {
         }
         self.broadcast_routes(ui);
         self.title_editor(ui);
+        self.category_editor(ui);
         self.streaming_controls(ui);
         if ui.button("Category & thumbnail…").clicked() {
             self.broadcast_window = 1;
@@ -5137,29 +5239,41 @@ impl Studio {
         if accounts.is_empty() {
             return;
         }
-        if self.title_draft.is_empty()
-            && let Some(title) = accounts.iter().map(|a| a.title.clone()).find(|t| !t.is_empty())
-        {
-            self.title_draft = title;
+        // Follows the title set elsewhere (Category & thumbnail, or the platform) unless it's being typed.
+        let current = accounts.iter().map(|a| a.title.clone()).find(|t| !t.is_empty()).unwrap_or_default();
+        let typing = ui.memory(|m| m.has_focus(egui::Id::new("stream title draft")));
+        if current != self.title_synced && !typing {
+            if !current.is_empty() {
+                self.title_draft = current.clone();
+            }
+            self.title_synced = current;
         }
         ui.separator();
         ui.strong("Stream title");
-        let field = ui.add(egui::TextEdit::singleline(&mut self.title_draft).hint_text("What are you streaming today?").desired_width(f32::INFINITY).char_limit(140));
+        let field = ui.add(egui::TextEdit::singleline(&mut self.title_draft).id(egui::Id::new("stream title draft")).hint_text("What are you streaming today?").desired_width(f32::INFINITY).char_limit(140));
         let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         let busy = accounts.iter().any(|a| a.operation_busy);
         let names: Vec<_> = accounts.iter().map(|a| a.platform.name()).collect();
+        let youtube = accounts.iter().any(|a| a.platform == Platform::YouTube);
+        if youtube && self.title_draft.trim().chars().count() > 100 {
+            ui.colored_label(crate::appearance::current().warning, "YouTube titles can be up to 100 characters");
+        }
         if (ui.add_enabled(!self.title_draft.trim().is_empty() && !busy, egui::Button::new(format!("Update on {}", names.join(" and ")))).clicked() || enter)
             && !self.title_draft.trim().is_empty()
         {
+            let title = self.title_draft.trim().to_owned();
+            crate::capture_log::event(format!("Stream title update sent to {}", names.join(", ")));
             for account in &mut accounts {
-                // YouTube titles belong to a broadcast; skip it until one exists.
+                // Before going live YouTube has no broadcast yet; the title goes in the form it's made from.
                 if account.platform == Platform::YouTube && account.broadcast.is_empty() {
+                    account.draft.title = title.clone();
+                    account.notices.push("YouTube: title set for your next stream. The broadcast gets it when you go live.".into());
                     continue;
                 }
-                account.title = self.title_draft.trim().to_owned();
-                account.send(crate::accounts::Command::Update { title: account.title.clone(), category: account.category.clone(), description: account.description.clone() });
+                account.title = title.clone();
+                account.send(crate::accounts::Command::Update { title: title.clone(), category: account.category.clone(), description: account.description.clone() });
             }
-            self.tell("Stream title sent".into());
+            self.title_synced = title;
         }
         if busy {
             ui.horizontal(|ui| {
@@ -5167,6 +5281,135 @@ impl Studio {
                 note(ui, "Updating…");
             });
         }
+    }
+    /// The game or category on Twitch and Kick, searched and changed right in the Stream panel.
+    /// Picking one sets it at once on every platform that has it. YouTube only has broad
+    /// categories (Gaming, Entertainment…), set under Category & thumbnail.
+    fn category_editor(&mut self, ui: &mut egui::Ui) {
+        use crate::accounts::{Choice, Command};
+        let mut accounts: Vec<&mut crate::accounts::Account> = self
+            .accounts
+            .iter_mut()
+            .chain(std::iter::once(&mut self.kick_account))
+            .filter(|a| a.connected && matches!(a.platform, Platform::Twitch | Platform::Kick))
+            .collect();
+        if accounts.is_empty() {
+            return;
+        }
+        ui.add_space(4.);
+        ui.strong("Category");
+        // What each platform shows now: once when they agree, else one line each.
+        let current: Vec<(Platform, Choice)> = accounts.iter().map(|a| (a.platform, a.current_category.clone())).collect();
+        let agree = current.windows(2).all(|w| same_category(&w[0].1.name, &w[1].1.name));
+        for (platform, choice) in &current {
+            let tag = if agree { String::new() } else { platform.name().to_owned() };
+            if choice.name.is_empty() {
+                note(ui, format!("{}No category", if agree { String::new() } else { format!("{tag}: ") }));
+            } else {
+                category_card(ui, choice, &tag, false);
+            }
+            if agree {
+                break;
+            }
+        }
+        let field = ui.add(
+            egui::TextEdit::singleline(&mut self.category_draft)
+                .id(egui::Id::new("category search"))
+                .hint_text("Change it: search for a game or category")
+                .desired_width(f32::INFINITY),
+        );
+        if field.changed() {
+            self.category_typed = Instant::now();
+        }
+        let query = self.category_draft.trim().to_owned();
+        if query.is_empty() {
+            self.category_searched.clear();
+        } else if query.chars().count() >= 2 && query != self.category_searched {
+            let due = self.category_typed + Duration::from_millis(350);
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if enter || Instant::now() >= due {
+                for account in &mut accounts {
+                    // Until the answers come, "Searching…" rather than the last search's games.
+                    account.categories.clear();
+                    account.send(Command::Search(query.clone()));
+                }
+                self.category_searched = query;
+            } else {
+                ui.ctx().request_repaint_after(due - Instant::now());
+            }
+        }
+        if self.category_searched.is_empty() {
+            return;
+        }
+        // One list for both platforms: a game Twitch and Kick both have shows once.
+        struct Row {
+            key: String,
+            choice: Choice,
+            twitch: Option<String>,
+            kick: Option<String>,
+        }
+        let mut rows: Vec<Row> = Vec::new();
+        for account in &accounts {
+            for c in &account.categories {
+                let key = category_key(&c.name);
+                let row = match rows.iter().position(|r| same_key(&r.key, &key)) {
+                    Some(i) => &mut rows[i],
+                    None => {
+                        rows.push(Row { key, choice: c.clone(), twitch: None, kick: None });
+                        rows.last_mut().unwrap()
+                    }
+                };
+                if row.choice.art.is_empty() {
+                    row.choice.art = c.art.clone();
+                }
+                match account.platform {
+                    Platform::Twitch => row.twitch = Some(c.id.clone()),
+                    _ => row.kick = Some(c.id.clone()),
+                }
+            }
+        }
+        let both = accounts.len() > 1;
+        let mut picked = None;
+        egui::ScrollArea::vertical().id_salt("category results").max_height(320.).show(ui, |ui| {
+            for (index, row) in rows.iter().enumerate() {
+                let tag = match (both, &row.twitch, &row.kick) {
+                    (false, _, _) => "",
+                    (true, Some(_), Some(_)) => "Twitch and Kick",
+                    (true, Some(_), None) => "Twitch only",
+                    (true, None, _) => "Kick only",
+                };
+                if ui.push_id(("category result", index), |ui| category_card(ui, &row.choice, tag, true)).inner {
+                    picked = Some(index);
+                }
+            }
+            if rows.is_empty() {
+                note(ui, "Searching…");
+            }
+        });
+        let Some(row) = picked.map(|i| &rows[i]) else {
+            return;
+        };
+        let draft = self.title_draft.trim().to_owned();
+        for account in &mut accounts {
+            let name = account.platform.name();
+            let id = if account.platform == Platform::Twitch { &row.twitch } else { &row.kick };
+            let Some(id) = id.clone() else {
+                account.notices.push(format!("{name}: {} isn't a {name} category, so {name} keeps its category. Search again to pick {name}'s own.", row.choice.name));
+                continue;
+            };
+            // Both platforms change title and category together; the title stays as it is.
+            let title = if account.title.trim().is_empty() { draft.clone() } else { account.title.clone() };
+            if title.is_empty() {
+                account.notices.push(format!("{name}: add a stream title first, then pick the category again."));
+                continue;
+            }
+            account.category = id.clone();
+            account.current_category = Choice { id: id.clone(), ..row.choice.clone() };
+            account.send(Command::Update { title, category: id, description: account.description.clone() });
+        }
+        crate::capture_log::event(format!("Stream category update sent: {}", row.choice.name));
+        self.category_draft.clear();
+        self.category_searched.clear();
     }
     fn broadcast_windows(&mut self, ctx: &egui::Context) {
         let which = self.broadcast_window;
@@ -6411,6 +6654,18 @@ impl Studio {
             }
         }
         self.update_tick(ctx);
+        if self.screenshot.is_none() {
+            self.reports.tick(self.project.preferences.workspace.send_reports);
+            let quiet = std::mem::take(&mut *self.reports.sent_quietly.lock().unwrap());
+            if !quiet.is_empty() {
+                let sent = quiet.iter().filter(|r| r.is_ok()).count();
+                let failed = quiet.iter().find_map(|r| r.as_ref().err());
+                self.tell(match failed {
+                    None => format!("Sent {sent} problem report(s) to the developer"),
+                    Some(e) => format!("A problem report couldn't be sent: {e}"),
+                });
+            }
+        }
         self.web_docks.tick();
         // The page itself stays clear so the backdrop shows in the gaps between docked panels.
         egui::CentralPanel::default().frame(egui::Frame::central_panel(&ctx.style()).fill(bg())).show(ctx, |ui| {
@@ -7336,6 +7591,16 @@ if changed{self.changed();}
             note(ui, format!("New versions come from github.com/{}.", crate::updates::REPO));
         });
         ui.add_space(20.);
+        card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.strong("Problem reports");
+            changed |= ui.checkbox(&mut self.project.preferences.workspace.send_reports, "Send crash and stream disconnect reports to the developer automatically").changed();
+            note(ui, "Off: Rosorah asks each time. Reports include Rosorah's log, your Windows/Linux version and graphics card, never stream keys, passwords or chat messages. Help > Report a bug sends one yourself.");
+            if ui.button("Open the log folder").clicked() {
+                let _ = crate::desktop::open(auroracast_core::platform::config_root().join("rosorah-studio").join("logs"));
+            }
+        });
+        ui.add_space(20.);
         changed |= self.backups_settings(ui);
         ui.add_space(20.);
         self.profiles_settings(ui);
@@ -7750,6 +8015,19 @@ mod device_strip_name_tests {
     }
 }
 #[cfg(test)]
+mod category_match_tests {
+    use super::*;
+    #[test]
+    fn the_same_game_matches_across_platforms() {
+        assert!(same_category("Tom Clancy's Rainbow Six Siege", "Rainbow Six Siege"));
+        assert!(same_category("Just Chatting", "just chatting"));
+        assert!(same_category("Counter-Strike 2", "Counter Strike 2"));
+        assert!(!same_category("Minecraft", "Minecraft Dungeons"));
+        assert!(!same_category("Call of Duty: Warzone", "Warzone"));
+        assert!(!same_category("Fortnite", ""));
+    }
+}
+#[cfg(test)]
 mod local_chat_time_tests {
     use super::*;
     #[test]
@@ -7904,6 +8182,8 @@ impl eframe::App for Studio {
         let preview_active = !minimized && (self.automation_editor.preview_open ||
             (self.page == Page::Studio && (self.workspace.contains(Panel::Preview) || self.workspace.contains(Panel::Vertical))));
         self.captures.set_preview_active(preview_active);
+        let background = !ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        self.captures.set_preview_background(background);
         self.continuous_edit = ctx.input(|i| i.pointer.is_decidedly_dragging());
         self.project_tools(ctx);
         self.layer_tools_windows(ctx);
@@ -8219,18 +8499,24 @@ impl eframe::App for Studio {
                 self.browser_chat.finish_post(serde_json::json!({"type":"post_result","platform":request["platform"],"request":id,"ok":false,"text":"Connect this account in Settings > Accounts. Your draft was kept."}));
             }
         }
+        // Notices from several platforms at once (such as a title update) share one toast.
+        let mut notices = Vec::new();
         for account in self.accounts.iter_mut().chain(std::iter::once(&mut self.kick_account)).chain(self.bots.iter_mut()) {
             if let Some(result) = account.moderation_results.drain(..).next_back() {
                 self.browser_chat.post_status = result;
             }
             if let Some(notice) = account.notices.drain(..).next_back() {
-                self.toast = Some(Toast { text: notice, undo: false, until: Instant::now() + Duration::from_secs(8) });
+                crate::capture_log::event(format!("{}: {notice}", account.platform.name()));
+                notices.push(notice);
             }
             for result in account.post_results.drain(..) {
                 if result["request"].as_str().is_some_and(|s|s.starts_with("automation-")){
                     self.automation_queue.log(format!("{}{} automation chat: {}",account.platform.name(),if account.bot{" bot"}else{""},if result["ok"].as_bool()==Some(true){"sent"}else{result["text"].as_str().unwrap_or("failed")}));
                 }else{self.browser_chat.finish_post(result);}
             }
+        }
+        if !notices.is_empty() {
+            self.toast = Some(Toast { text: notices.join("\n"), undo: false, until: Instant::now() + Duration::from_secs(8 + 2 * notices.len() as u64) });
         }
         if self.browser_chat.open_accounts {
             self.browser_chat.open_accounts = false;
@@ -8515,7 +8801,7 @@ impl eframe::App for Studio {
         if preview_active && self.gpu.as_ref().is_some_and(|g| g.animating()) {
             self.preview_size = [0, 0];
             self.vertical_size = [0, 0];
-            ctx.request_repaint_after(Duration::from_millis(16));
+            ctx.request_repaint_after(if background { crate::capture::BACKGROUND_PREVIEW } else { Duration::from_millis(16) });
         }
         let accent = self.accent();
         let ink = crate::appearance::current().on_accent.unwrap_or(Color32::from_rgb(56, 30, 114));
@@ -8585,6 +8871,7 @@ impl eframe::App for Studio {
         self.readiness_window(ctx);
         self.go_live_window(ctx);
         self.report_window(ctx);
+        self.report_prompt(ctx);
         self.toast_ui(ctx);
         if self.custom_title_bar {
             crate::title_bar::resize_edges(ctx);
@@ -8682,6 +8969,10 @@ impl eframe::App for Studio {
         }
         if self.project.preferences.backups.on_close && self.recovery_candidate.is_none() {
             let _ = self.back_up("on close");
+        }
+        // Before a restart below, so the new Rosorah doesn't take this one for a crash.
+        if self.screenshot.is_none() {
+            crate::crash_report::clean_exit();
         }
         // Switching profile: start Rosorah again once this one has saved and stopped everything.
         if (self.restart_profile.take().is_some() || self.restart_after_update)

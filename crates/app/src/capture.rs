@@ -42,6 +42,8 @@ impl Backend for DesktopBackend {
             .block_on(run(&output, &mut cancel, options))
     }
 }
+/// How often the preview redraws while another window (a game) is focused: about 30 times a second.
+pub const BACKGROUND_PREVIEW: std::time::Duration = std::time::Duration::from_millis(33);
 #[derive(Default)]
 pub struct Captures {
     pub videos: crate::video::Playback,
@@ -49,6 +51,9 @@ pub struct Captures {
     widget_running: std::collections::BTreeSet<Id>,
     engine: Engine,
     preview_active: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Rosorah isn't the focused window (a game is, usually): the preview then redraws at most
+    /// BACKGROUND_PREVIEW apart instead of on every captured frame, leaving the graphics card to the game.
+    preview_background: std::sync::Arc<std::sync::atomic::AtomicBool>,
     preview_timing: std::collections::BTreeMap<Id, (std::time::Instant, f64, f64, Option<f64>)>,
     #[cfg(windows)]
     pub monitors: std::collections::BTreeMap<Id, String>,
@@ -72,6 +77,8 @@ pub struct Captures {
     modes: std::collections::BTreeMap<Id, Target>,
     armed: std::collections::BTreeSet<Id>,
     attempts: std::collections::BTreeMap<Id, std::time::Instant>,
+    /// The capture status last written to the diagnostics log, so only changes are logged.
+    logged: std::collections::BTreeMap<Id, String>,
 }
 /// Whether a source shows in the scene on one of the canvases right now.
 fn shown(project: &Project, id: Id) -> bool {
@@ -492,13 +499,25 @@ impl Captures {
     }
     pub fn set_repaint(&mut self, ctx: eframe::egui::Context) {
         let active = self.preview_active.clone();
+        let background = self.preview_background.clone();
         active.store(true, std::sync::atomic::Ordering::Relaxed);
         self.engine.set_wake(std::sync::Arc::new(move || {
-            if active.load(std::sync::atomic::Ordering::Relaxed) { ctx.request_repaint(); }
+            if !active.load(std::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
+            // Repeated requests keep the earliest one, so this redraws once per interval.
+            if background.load(std::sync::atomic::Ordering::Relaxed) {
+                ctx.request_repaint_after(BACKGROUND_PREVIEW);
+            } else {
+                ctx.request_repaint();
+            }
         }));
     }
     pub fn set_preview_active(&self, active: bool) {
         self.preview_active.store(active, std::sync::atomic::Ordering::Relaxed);
+    }
+    pub fn set_preview_background(&self, background: bool) {
+        self.preview_background.store(background, std::sync::atomic::Ordering::Relaxed);
     }
     pub fn restore(&mut self, project: &Project) {
         self.options.resolution = project.preferences.capture_resolution.wire();
@@ -640,6 +659,15 @@ impl Captures {
             .collect();
         for id in retries {
             self.start(id);
+        }
+        // Game and window capture changes go to the log that problem reports carry.
+        for id in self.armed.iter().chain(self.modes.keys()).copied().collect::<std::collections::BTreeSet<_>>() {
+            let Some(snapshot) = self.engine.snapshot(id) else { continue };
+            let line = format!("{:?}: {}", snapshot.phase, snapshot.detail.lines().next().unwrap_or_default());
+            if self.logged.get(&id) != Some(&line) {
+                crate::capture_log::event(format!("Capture {id} {line}"));
+                self.logged.insert(id, line);
+            }
         }
 
         let ready: Vec<_> = self

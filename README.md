@@ -9,22 +9,18 @@ scenes, multistreaming, unified chat, alerts and automations live in one app.
 **[Download the latest release](https://github.com/iBustcherries/RosorahStudio-releases/releases/latest)**
 · Windows 10/11 installer, Fedora `.rpm`, Ubuntu/Debian `.deb`
 
-## What's new in 0.56.0
+## What's new in 0.59.0
 
-- **Automatic game capture at any resolution (Windows):** games in a window, or borderless at a
-  size other than your screen's (Hearthstone and League of Legends, for example), are now
-  captured automatically, without the title bar. Games are recognised by their game engine,
-  their name or their game library folder; launchers, browsers and streaming tools like VTube
-  Studio are left alone. The mode is now called **Automatic game capture**.
+- **Change your category right under the stream title:** the Stream panel shows your Twitch and
+  Kick category with its box art. Search as you type, and one click sets the game on both
+  platforms at once, keeping your title.
 
-## 0.55.0
+## 0.58.0
 
-- **Chat no longer stops mid-stream on Windows:** a chat message with a curly apostrophe (’),
-  an accented letter or a dash disconnected Rosorah's chat, and it kept failing on every
-  restart. Every character now comes through, emoji and other languages included.
-- **Hear a sound in your headphones from its ⚙:** "Play it in my headphones" is there in Simple
-  mode too, picks your computer's default output if no headphones are chosen, and says where
-  the sound plays.
+- **Lighter while you play:** while a game is focused, Rosorah's preview redraws at most 30
+  times a second instead of on every captured frame, and Windows game capture no longer copies
+  out every frame of a high frame rate game (Windows 11 24H2+). Your stream is unchanged; the
+  game gets more of your graphics card.
 
 ## Screenshots
 

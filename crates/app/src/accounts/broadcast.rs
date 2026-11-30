@@ -382,7 +382,7 @@ pub(super) fn scheduled(v: &Value) -> Vec<Choice> {
     items.iter().filter_map(|b| {
         let when = b["snippet"]["scheduledStartTime"].as_str().and_then(|t| gst::glib::DateTime::from_iso8601(t, None).ok()).and_then(|t| t.to_local().ok()).and_then(|t| t.format("%a %b %-d, %-I:%M %p").ok());
         let title = b["snippet"]["title"].as_str()?;
-        Some(Choice { id: b["id"].as_str()?.into(), name: match when { Some(when) => format!("{title} · {when}"), None => title.into() } })
+        Some(Choice { id: b["id"].as_str()?.into(), name: match when { Some(when) => format!("{title} · {when}"), None => title.into() }, ..Default::default() })
     }).collect()
 }
 /// The upcoming broadcasts sharing a stream key with ours (not live, not ours), by id.
