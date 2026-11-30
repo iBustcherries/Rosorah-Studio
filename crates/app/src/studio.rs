@@ -8506,7 +8506,8 @@ impl eframe::App for Studio {
                 self.browser_chat.post_status = result;
             }
             if let Some(notice) = account.notices.drain(..).next_back() {
-                crate::capture_log::event(format!("{}: {notice}", account.platform.name()));
+                // Notices already start with the platform name.
+                crate::capture_log::event(notice.clone());
                 notices.push(notice);
             }
             for result in account.post_results.drain(..) {

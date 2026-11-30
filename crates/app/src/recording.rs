@@ -25,9 +25,15 @@ use std::{
 const RATE: u64 = 48_000;
 const BLOCK: u64 = 480;
 const LEAD: Duration = Duration::from_millis(60);
-/// How long the encoder may fall behind before the output stops. A game changing display mode can
-/// stall the graphics card's encoder for a few seconds, so this leaves room for that.
-const MAX_LAG: Duration = Duration::from_secs(8);
+/// How long the encoder may take nothing at all before the output stops. A game changing display
+/// mode can stall the graphics card's encoder for a few seconds, so this leaves room for that.
+const MAX_STALL: Duration = Duration::from_secs(15);
+/// How far an encoder that's still working may fall behind before the output stops. A game
+/// starting up can take most of the processor for half a minute; the encoder catches up after
+/// (repeated frames encode quickly), so a stream shouldn't end over it. 8 s ended a 3.5 h stream.
+const MAX_BEHIND: Duration = Duration::from_secs(90);
+/// Behind by this much, the log says so, and again once it has caught up.
+const BEHIND_NOTE: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -758,6 +764,12 @@ fn run(
     let mut progress = (0, 0);
     let mut progress_at = [Instant::now(); 2];
     let mut finishing = None;
+    let mut worst_behind: Option<Duration> = None;
+    let kind = match output {
+        Output::Streaming(_) => "Stream",
+        Output::Recording(_) => "Recording",
+        _ => "Camera",
+    };
     let status = loop {
         if let Some(error) = hub.as_ref().and_then(|h| h.error()) {
             s.fail(error);
@@ -812,15 +824,36 @@ fn run(
             progress_at[1] = Instant::now();
         }
         progress = current_progress;
-        if finishing.is_none()
-            && (progress_at.iter().any(|at| at.elapsed() > MAX_LAG)
-                || start
-                    .elapsed()
-                    .saturating_sub(time_of(progress.0, canvas.fps as u64))
-                    > MAX_LAG)
-        {
-            s.fail("Encoder cannot keep up. Lower the canvas resolution or FPS; the partial MKV has been kept");
-            s.abort.store(true, Ordering::Relaxed);
+        let behind = start.elapsed().saturating_sub(time_of(progress.0, canvas.fps as u64));
+        if finishing.is_none() {
+            // Falling behind and catching up go to the log that problem reports carry.
+            if behind > BEHIND_NOTE {
+                if worst_behind.is_none() {
+                    crate::capture_log::event(format!("{kind} encoder ({}) fell behind; catching up", codec.label()));
+                }
+                worst_behind = worst_behind.max(Some(behind));
+            } else if let Some(worst) = worst_behind
+                && behind < LEAD * 4
+            {
+                crate::capture_log::event(format!("{kind} encoder caught up (was {} s behind)", worst.as_secs()));
+                worst_behind = None;
+            }
+            let stalled = progress_at.iter().any(|at| at.elapsed() > MAX_STALL);
+            if stalled || behind > MAX_BEHIND {
+                let what = if stalled {
+                    format!("Encoder stopped taking frames for {} s", MAX_STALL.as_secs())
+                } else {
+                    format!("Encoder fell {} s behind and didn't catch up", behind.as_secs())
+                };
+                let fix = if codec.hardware() {
+                    "Lower the canvas resolution or FPS"
+                } else {
+                    "The processor was too busy for software encoding: choose Auto (prefer GPU) under Settings > Video > Output encoder, or lower the canvas resolution or FPS"
+                };
+                let kept = if matches!(output, Output::Recording(_)) { "; the partial MKV has been kept" } else { "" };
+                s.fail(format!("{what}. {fix}{kept}"));
+                s.abort.store(true, Ordering::Relaxed);
+            }
         }
         thread::sleep(Duration::from_millis(3));
     };
@@ -830,19 +863,17 @@ fn run(
     let _ = logger.join();
     let relay_result = hub.map(|h| h.finish()).transpose();
     let log: Vec<_> = log.lock().unwrap().iter().copied().collect();
-    if let Some(e) = s.error.lock().unwrap().clone() {
-        bail!(
-            "{e}\n{}\nFile: {}",
-            String::from_utf8_lossy(&log),
-            path.display()
-        );
-    }
-    ensure!(
-        status.success() && log.is_empty(),
-        "FFmpeg failed ({status}): {}\nFile: {}",
-        String::from_utf8_lossy(&log),
-        path.display()
+    let log = String::from_utf8_lossy(&log).trim().to_owned();
+    // Streams have no file; FFmpeg often has nothing to add.
+    let details = format!(
+        "{}{}",
+        if log.is_empty() { String::new() } else { format!("\n{log}") },
+        if path.as_os_str().is_empty() { String::new() } else { format!("\nFile: {}", path.display()) }
     );
+    if let Some(e) = s.error.lock().unwrap().clone() {
+        bail!("{e}{details}");
+    }
+    ensure!(status.success() && log.is_empty(), "FFmpeg failed ({status}){details}");
     ensure!(
         s.end.lock().unwrap().is_some(),
         "Encoder ended before Stop was requested"

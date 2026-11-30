@@ -38,7 +38,7 @@ impl Codecs {
             stream_kbps: None,
         }
     }
-    fn hardware(&self) -> bool {
+    pub(super) fn hardware(&self) -> bool {
         self.acceleration != Acceleration::Software
     }
     pub(super) fn label(&self) -> String {
@@ -653,6 +653,9 @@ fn launch_target_tracks(
             Ok(())
         });
     }
+    // Above normal priority, so a game starting up can't take the processor from a software encoder.
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0000_8000);
     let child = cmd.spawn().context("Start FFmpeg")?;
     #[cfg(unix)] drop(audio_read);
     #[cfg(windows)] { video_write.set_peer(child.id()); audio_write.set_peer(child.id()); }
