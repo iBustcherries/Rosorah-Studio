@@ -266,9 +266,83 @@ fn render_nodes(directory: &Path) -> Vec<PathBuf> {
     paths.truncate(8);
     paths
 }
+
+const NVIDIA: u32 = 0x10de;
+const AMD: u32 = 0x1002;
+const INTEL: u32 = 0x8086;
+/// A graphics card as Vulkan lists it: enough to tell which hardware encoder to try first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Gpu {
+    vendor: u32,
+    device: u32,
+    name: String,
+    discrete: bool,
+}
+impl Gpu {
+    /// Encoders from before GTX 10 and Radeon RX 400 look worse than x264 at stream bitrates.
+    fn older_encoder(&self) -> bool {
+        let name = self.name.to_ascii_uppercase();
+        let any = |marks: &[&str]| marks.iter().any(|m| name.contains(m));
+        match self.vendor {
+            NVIDIA => any(&["GTX 9", "GTX 7", "GTX 6", "GTX TITAN", "GT 6", "GT 7", "QUADRO K", "QUADRO M"]),
+            AMD => any(&["RADEON HD", "R7 ", "R9 "]),
+            _ => false,
+        }
+    }
+    /// Higher is tried first. H.264 from NVIDIA looks best, then Intel, then AMD; a card of its
+    /// own beats graphics built into the processor.
+    fn score(&self) -> i32 {
+        if self.older_encoder() {
+            return -1;
+        }
+        let vendor = match self.vendor {
+            NVIDIA => 3,
+            INTEL => 2,
+            _ => 1,
+        };
+        2 + vendor * 2 + i32::from(self.discrete)
+    }
+}
+/// The graphics cards on this PC, listed once.
+fn gpus() -> &'static [Gpu] {
+    static GPUS: std::sync::OnceLock<Vec<Gpu>> = std::sync::OnceLock::new();
+    GPUS.get_or_init(|| {
+        use eframe::wgpu;
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor { backends: wgpu::Backends::VULKAN, ..Default::default() });
+        instance
+            .enumerate_adapters(wgpu::Backends::VULKAN)
+            .into_iter()
+            .map(|a| a.get_info())
+            .filter(|i| matches!(i.device_type, wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu))
+            .map(|i| Gpu { vendor: i.vendor, device: i.device, name: i.name, discrete: i.device_type == wgpu::DeviceType::DiscreteGpu })
+            .collect()
+    })
+}
+/// A VA-API render node's PCI vendor and device ids.
+fn node_ids(node: &Path) -> Option<(u32, u32)> {
+    let read = |file: &str| {
+        let path = Path::new("/sys/class/drm").join(node.file_name()?).join("device").join(file);
+        u32::from_str_radix(std::fs::read_to_string(path).ok()?.trim().trim_start_matches("0x"), 16).ok()
+    };
+    Some((read("vendor")?, read("device")?))
+}
+/// Which order to try encoders in: hardware by its card's score, software at 0. A hardware
+/// encoder whose card isn't known scores 1, so without card details the list order stands.
+fn rank(codecs: &Codecs, gpus: &[Gpu]) -> (i32, Option<String>) {
+    let best = |vendor: u32| gpus.iter().filter(|g| g.vendor == vendor).max_by_key(|g| g.score());
+    let gpu = match &codecs.acceleration {
+        Acceleration::Software => return (0, None),
+        Acceleration::Nvenc => best(NVIDIA),
+        #[cfg(windows)]
+        Acceleration::Amf => best(AMD),
+        Acceleration::Vaapi { device, .. } => node_ids(device).and_then(|(vendor, id)| gpus.iter().find(|g| g.vendor == vendor && g.device == id)),
+    };
+    gpu.map_or((1, None), |g| (g.score(), Some(g.name.clone())))
+}
 fn choose(
     text: &str,
     devices: &[PathBuf],
+    gpus: &[Gpu],
     mode: RecordingEncoder,
     mut check: impl FnMut(&Codecs) -> Result<()>,
     cancelled: impl Fn() -> bool,
@@ -324,6 +398,15 @@ fn choose(
             candidates.push(Codecs::software(name, audio));
         }
     }
+    // Best card first; a stable sort keeps the list order between equals.
+    candidates.sort_by_key(|c| -rank(c, gpus).0);
+    let mut older = false;
+    for c in &candidates {
+        if let (..0, Some(name)) = rank(c, gpus) {
+            older = true;
+            details.push(format!("{}: {name} has an older encoder, so software is tried first.", c.label()));
+        }
+    }
     for codecs in candidates {
         ensure!(!cancelled(), "Recording cancelled before it started");
         report(&format!("Checking {}…", codecs.label()));
@@ -331,7 +414,9 @@ fn choose(
         ensure!(!cancelled(), "Recording cancelled before it started");
         match result {
             Ok(()) => {
-                let label = if mode == RecordingEncoder::Auto && !codecs.hardware() {
+                let label = if older && !codecs.hardware() {
+                    "Software looks better than this graphics card's encoder."
+                } else if mode == RecordingEncoder::Auto && !codecs.hardware() {
                     "Hardware encoding unavailable; using software."
                 } else {
                     "Encoder check passed."
@@ -366,6 +451,7 @@ pub(super) fn select(
     choose(
         &String::from_utf8_lossy(&output),
         &render_nodes(Path::new("/dev/dri")),
+        gpus(),
         mode,
         |codec| {
             let mut deadline = Instant::now() + Duration::from_secs(3);
@@ -407,6 +493,7 @@ pub(super) fn select_stream(
     let mut selection = choose(
         &compatible,
         &render_nodes(Path::new("/dev/dri")),
+        gpus(),
         mode,
         |codec| {
             let mut codec = codec.clone();
@@ -758,6 +845,7 @@ mod tests {
         let selection = choose(
             ENCODERS,
             &paths,
+            &[],
             RecordingEncoder::Auto,
             |c| {
                 tried.push(c.clone());
@@ -782,6 +870,7 @@ mod tests {
         let selection = choose(
             ENCODERS,
             &[],
+            &[],
             RecordingEncoder::Auto,
             |c| {
                 if c.hardware() {
@@ -799,6 +888,7 @@ mod tests {
         choose(
             ENCODERS,
             &["/dev/dri/renderD128".into()],
+            &[],
             RecordingEncoder::Software,
             |c| {
                 assert!(!c.hardware());
@@ -814,6 +904,7 @@ mod tests {
         let chosen = choose(
             " V..... libvpx VP8\n A..... flac FLAC\n",
             &[],
+            &[],
             RecordingEncoder::Auto,
             |_| Ok(()),
             || false,
@@ -823,6 +914,7 @@ mod tests {
         assert_eq!(chosen.codecs, Codecs::software("libvpx", "flac"));
         let chosen = choose(
             " V..... h264_nvenc NVENC\n A..... aac AAC\n",
+            &[],
             &[],
             RecordingEncoder::Auto,
             |_| Ok(()),
@@ -835,6 +927,7 @@ mod tests {
             choose(
                 " V..... libvpx VP8",
                 &[],
+                &[],
                 RecordingEncoder::Auto,
                 |_| Ok(()),
                 || false,
@@ -843,12 +936,55 @@ mod tests {
             .is_err()
         );
     }
+    fn gpu(vendor: u32, name: &str, discrete: bool) -> Gpu {
+        Gpu { vendor, device: 1, name: name.into(), discrete }
+    }
+    #[test]
+    fn cards_rank_by_encoder_quality_then_their_own_card() {
+        let rtx = gpu(NVIDIA, "NVIDIA GeForce RTX 5060 Ti", true);
+        let arc = gpu(INTEL, "Intel(R) Arc(tm) A750 Graphics", true);
+        let uhd = gpu(INTEL, "Intel(R) UHD Graphics 770", false);
+        let rx = gpu(AMD, "AMD Radeon RX 7800 XT", true);
+        let apu = gpu(AMD, "AMD Radeon Graphics", false);
+        let scores: Vec<_> = [&rtx, &arc, &uhd, &rx, &apu].iter().map(|g| g.score()).collect();
+        assert!(scores.windows(2).all(|w| w[0] > w[1]), "{scores:?}");
+        assert!(apu.score() > 1, "a known card beats an unknown one");
+        for old in [gpu(NVIDIA, "NVIDIA GeForce GTX 970", true), gpu(AMD, "AMD Radeon R9 390", true)] {
+            assert!(old.older_encoder() && old.score() < 0, "{}", old.name);
+        }
+        assert!(!gpu(NVIDIA, "NVIDIA GeForce GTX 1080", true).older_encoder());
+    }
+    #[test]
+    fn older_graphics_card_encoders_are_tried_after_software() {
+        let mut tried = Vec::new();
+        let selection = choose(
+            ENCODERS,
+            &[],
+            &[gpu(NVIDIA, "NVIDIA GeForce GTX 970", true)],
+            RecordingEncoder::Auto,
+            |c| {
+                tried.push(c.clone());
+                Ok(())
+            },
+            || false,
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(selection.codecs, Codecs::software("libx264", "aac"));
+        assert!(selection.details.contains("Software looks better"));
+        assert!(selection.details.contains("GTX 970 has an older encoder"));
+        assert_eq!(tried.len(), 1);
+        // A current card keeps NVENC first.
+        let selection = choose(ENCODERS, &[], &[gpu(NVIDIA, "NVIDIA GeForce RTX 5060 Ti", true)], RecordingEncoder::Auto, |_| Ok(()), || false, |_| {}).unwrap();
+        assert_eq!(selection.codecs.acceleration, Acceleration::Nvenc);
+    }
     #[test]
     fn cancel_stops_selection_without_trying_another_encoder() {
         let cancelled = std::cell::Cell::new(false);
         let mut calls = 0;
         let result = choose(
             ENCODERS,
+            &[],
             &[],
             RecordingEncoder::Auto,
             |_| {
@@ -881,6 +1017,7 @@ mod tests {
         let selection = choose(
             &advertised,
             &["/dev/rosorah-missing-render-device".into()],
+            &[],
             RecordingEncoder::Auto,
             |c| {
                 probe(&canvas, c, Instant::now() + Duration::from_secs(3), || {
