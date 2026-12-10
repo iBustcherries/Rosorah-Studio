@@ -34,6 +34,6 @@ try {
     if (-not $Output) { $Output = "dist/Rosorah-Studio-$version-Setup.exe" }
     $outputPath = [IO.Path]::GetFullPath($Output)
     New-Item -ItemType Directory -Force (Split-Path $outputPath) | Out-Null
-    & makensis /WX "/DPAYLOAD=$bundlePath" "/DOUTPUT=$outputPath" "/DVERSION=$version" (Join-Path $PSScriptRoot 'installer.nsi')
+    & makensis /WX "/DPAYLOAD=$bundlePath" "/DOUTPUT=$outputPath" "/DVERSION=$version" "/DFILEVERSION=$($version.Split('-')[0])" (Join-Path $PSScriptRoot 'installer.nsi')
     if ($LASTEXITCODE) { throw 'Installer compilation failed' }
 } finally { Pop-Location }

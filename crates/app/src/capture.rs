@@ -79,6 +79,9 @@ pub struct Captures {
     attempts: std::collections::BTreeMap<Id, std::time::Instant>,
     /// The capture status last written to the diagnostics log, so only changes are logged.
     logged: std::collections::BTreeMap<Id, String>,
+    /// Whether Rosorah's graphics card work is below the game's (while a game is captured).
+    #[cfg(windows)]
+    game_first: bool,
 }
 /// Whether a source shows in the scene on one of the canvases right now.
 fn shown(project: &Project, id: Id) -> bool {
@@ -660,13 +663,29 @@ impl Captures {
         for id in retries {
             self.start(id);
         }
-        // Game and window capture changes go to the log that problem reports carry.
+        // Game and window capture changes go to the log that problem reports carry. Changing
+        // numbers alone (timings in the details) aren't a change: they'd fill the log every frame.
         for id in self.armed.iter().chain(self.modes.keys()).copied().collect::<std::collections::BTreeSet<_>>() {
             let Some(snapshot) = self.engine.snapshot(id) else { continue };
             let line = format!("{:?}: {}", snapshot.phase, snapshot.detail.lines().next().unwrap_or_default());
-            if self.logged.get(&id) != Some(&line) {
+            let key: String = line.chars().filter(|c| !c.is_ascii_digit()).collect();
+            if self.logged.get(&id) != Some(&key) {
                 crate::capture_log::event(format!("Capture {id} {line}"));
-                self.logged.insert(id, line);
+                self.logged.insert(id, key);
+            }
+        }
+        // While a game is captured, the game's frames go first on the graphics card.
+        #[cfg(windows)]
+        {
+            let gaming = rosorah_windows::gpu_priority::enabled()
+                && self.armed.iter().any(|id| self.engine.snapshot(*id).is_some_and(|s| s.game.is_some()));
+            if gaming != self.game_first {
+                self.game_first = gaming;
+                crate::capture_log::event(match rosorah_windows::gpu_priority::set_own(gaming) {
+                    Ok(()) if gaming => "Graphics card priority: below the game while it's captured".into(),
+                    Ok(()) => "Graphics card priority: normal".into(),
+                    Err(e) => format!("Graphics card priority unchanged: {e}"),
+                });
             }
         }
 

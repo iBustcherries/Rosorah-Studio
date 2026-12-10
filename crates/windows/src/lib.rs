@@ -21,6 +21,9 @@ pub mod window;
 pub mod hotkeys;
 
 #[cfg(windows)]
+pub mod gpu_priority;
+
+#[cfg(windows)]
 pub mod virtual_camera;
 
 pub mod capture_policy;
