@@ -19,6 +19,10 @@ enum Acceleration {
     Software,
     Vaapi { device: PathBuf, low_power: bool },
     Nvenc,
+    /// NVENC fed through Direct3D 11 instead of CUDA, so FFmpeg opens no CUDA context on the
+    /// graphics card a game is using.
+    #[cfg(windows)]
+    NvencD3d11,
     #[cfg(windows)]
     Amf,
 }
@@ -51,6 +55,8 @@ impl Codecs {
             Acceleration::Software => "Software".into(),
             Acceleration::Nvenc => "Hardware · NVIDIA NVENC".into(),
             #[cfg(windows)]
+            Acceleration::NvencD3d11 => "Hardware · NVIDIA NVENC (Direct3D 11)".into(),
+            #[cfg(windows)]
             Acceleration::Amf => "Hardware · AMD AMF".into(),
             Acceleration::Vaapi { device, low_power } => {
                 let node = device.file_name().unwrap_or_default().to_string_lossy();
@@ -80,6 +86,31 @@ impl Codecs {
         if let Acceleration::Vaapi { device, .. } = &self.acceleration {
             cmd.arg("-vaapi_device").arg(device);
         }
+        // The NVIDIA card, even when another one comes first; without one the check fails and
+        // NVENC through CUDA is tried next.
+        #[cfg(windows)]
+        if self.acceleration == Acceleration::NvencD3d11 {
+            cmd.args(["-init_hw_device", "d3d11va=rosorah:,vendor_id=0x10de", "-filter_hw_device", "rosorah"]);
+        }
+    }
+    /// NVENC for streaming: constant bitrate, low latency.
+    fn nvenc_stream(&self, cmd: &mut Command) {
+        cmd.args(self.nvenc_input()).args(["-preset", "p4", "-tune", "ll", "-rc", "cbr", "-rc-lookahead", "0", "-zerolatency", "1"]);
+    }
+    /// NVENC for recording: constant quality, a keyframe every two seconds.
+    fn nvenc_record(&self, cmd: &mut Command, fps: u32) {
+        cmd.args(self.nvenc_input())
+            .args(["-preset", "p1", "-tune", "ll", "-rc", "constqp", "-qp", "23", "-bf", "0", "-rc-lookahead", "0", "-zerolatency", "1", "-g"])
+            .arg((fps * 2).to_string());
+    }
+    /// How NVENC gets its frames: uploaded with Direct3D 11 by FFmpeg, or as plain NV12 that
+    /// FFmpeg hands to NVENC through CUDA.
+    fn nvenc_input(&self) -> [&'static str; 2] {
+        #[cfg(windows)]
+        if self.acceleration == Acceleration::NvencD3d11 {
+            return ["-vf", "format=nv12,hwupload"];
+        }
+        ["-pix_fmt", "nv12"]
     }
     fn video_args(&self, cmd: &mut Command, fps: u32) {
         cmd.args(["-c:v", self.video, "-threads:v", "2"]);
@@ -115,22 +146,9 @@ impl Codecs {
                         cmd.args(["-low_power", "1"]);
                     }
                 }
-                Acceleration::Nvenc => {
-                    cmd.args([
-                        "-pix_fmt",
-                        "nv12",
-                        "-preset",
-                        "p4",
-                        "-tune",
-                        "ll",
-                        "-rc",
-                        "cbr",
-                        "-rc-lookahead",
-                        "0",
-                        "-zerolatency",
-                        "1",
-                    ]);
-                }
+                #[cfg(windows)]
+                Acceleration::NvencD3d11 => self.nvenc_stream(cmd),
+                Acceleration::Nvenc => self.nvenc_stream(cmd),
                 #[cfg(windows)]
                 // AMF's low latency mode ignores -g and makes only the first frame a keyframe;
                 // Twitch and Kick never show a stream without one every 2 s (YouTube does).
@@ -180,28 +198,9 @@ impl Codecs {
                     cmd.args(["-low_power", "1"]);
                 }
             }
-            Acceleration::Nvenc => {
-                cmd.args([
-                    "-pix_fmt",
-                    "nv12",
-                    "-preset",
-                    "p1",
-                    "-tune",
-                    "ll",
-                    "-rc",
-                    "constqp",
-                    "-qp",
-                    "23",
-                    "-bf",
-                    "0",
-                    "-rc-lookahead",
-                    "0",
-                    "-zerolatency",
-                    "1",
-                    "-g",
-                ])
-                .arg((fps * 2).to_string());
-            }
+            #[cfg(windows)]
+            Acceleration::NvencD3d11 => self.nvenc_record(cmd, fps),
+            Acceleration::Nvenc => self.nvenc_record(cmd, fps),
             #[cfg(windows)]
             Acceleration::Amf => {
                 // -g alone gives one keyframe per file in low latency mode (see the stream arguments).
@@ -307,6 +306,11 @@ fn choose(
             candidates.push(Codecs { stream_kbps:None, video:"h264_amf", audio, acceleration:Acceleration::Amf });
         }
         if has_encoder(text, "h264_nvenc") {
+            // `ROSORAH_NVENC=cuda` skips Direct3D 11, for comparing the two.
+            #[cfg(windows)]
+            if !std::env::var("ROSORAH_NVENC").is_ok_and(|v| v.eq_ignore_ascii_case("cuda")) {
+                candidates.push(Codecs { stream_kbps: None, video: "h264_nvenc", audio, acceleration: Acceleration::NvencD3d11 });
+            }
             candidates.push(Codecs {
                 stream_kbps: None,
                 video: "h264_nvenc",
@@ -656,6 +660,12 @@ fn launch_target_tracks(
     let child = cmd.spawn().context("Start FFmpeg")?;
     #[cfg(unix)] drop(audio_read);
     #[cfg(windows)] { video_write.set_peer(child.id()); audio_write.set_peer(child.id()); }
+    // The encoder's graphics card work (uploads, NVENC) waits for a game's frames, not the other
+    // way round. It makes no difference while nothing else uses the card.
+    #[cfg(windows)]
+    if rosorah_windows::gpu_priority::enabled() {
+        let _ = rosorah_windows::gpu_priority::set(std::os::windows::io::AsRawHandle::as_raw_handle(&child), true);
+    }
     #[cfg(unix)] let encoder=Encoder(child);
     #[cfg(windows)] let encoder=Encoder(child,cancel);
     Ok((encoder, video_write, audio_write))

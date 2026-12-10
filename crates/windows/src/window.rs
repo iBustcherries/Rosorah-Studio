@@ -45,41 +45,76 @@ impl Drop for Handle {
         }
     }
 }
-pub fn process(pid: u32) -> Option<GameProcess> {
+/// What opening a process found.
+enum Query {
+    Running(GameProcess),
+    Exited,
+    /// There, but anti-cheat (Riot Vanguard) turned the query down: refused to open the process,
+    /// or opened it with the rights stripped so that every question about it fails.
+    Hidden,
+}
+fn query(pid: u32) -> Query {
     unsafe {
-        let h = Handle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?);
+        let h = match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+            Ok(h) => Handle(h),
+            Err(e) if e.code() == ERROR_ACCESS_DENIED.to_hresult() => return Query::Hidden,
+            Err(_) => return Query::Exited,
+        };
         let (mut created, mut exit, mut kernel, mut user) = (
             FILETIME::default(),
             FILETIME::default(),
             FILETIME::default(),
             FILETIME::default(),
         );
-        GetProcessTimes(h.0, &mut created, &mut exit, &mut kernel, &mut user).ok()?;
-        if exit.dwHighDateTime!=0 || exit.dwLowDateTime!=0 { return None; }
+        if GetProcessTimes(h.0, &mut created, &mut exit, &mut kernel, &mut user).is_err() {
+            return Query::Hidden;
+        }
+        if exit.dwHighDateTime!=0 || exit.dwLowDateTime!=0 { return Query::Exited; }
         let mut name = vec![0u16; 32768];
         let mut len = name.len() as u32;
-        QueryFullProcessImageNameW(h.0, PROCESS_NAME_WIN32, PWSTR(name.as_mut_ptr()), &mut len)
-            .ok()?;
-        Some(GameProcess {
+        if QueryFullProcessImageNameW(h.0, PROCESS_NAME_WIN32, PWSTR(name.as_mut_ptr()), &mut len).is_err() {
+            return Query::Hidden;
+        }
+        Query::Running(GameProcess {
             pid,
             start_time: (created.dwHighDateTime as u64) << 32 | created.dwLowDateTime as u64,
             name: String::from_utf16_lossy(&name[..len as usize]),
         })
     }
 }
+/// A running process. One hidden by anti-cheat comes from Windows' process list instead, which
+/// needs no access to it: its file name only, and a start time of 0 (unknown).
+pub fn process(pid: u32) -> Option<GameProcess> {
+    match query(pid) {
+        Query::Running(g) => Some(g),
+        Query::Exited => None,
+        Query::Hidden => listed(pid),
+    }
+}
+fn listed(pid: u32) -> Option<GameProcess> {
+    unsafe {
+        let h = Handle(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?);
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        Process32FirstW(h.0, &mut entry).ok()?;
+        loop {
+            if entry.th32ProcessID == pid {
+                let n = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(entry.szExeFile.len());
+                return Some(GameProcess { pid, start_time: 0, name: String::from_utf16_lossy(&entry.szExeFile[..n]) });
+            }
+            Process32NextW(h.0, &mut entry).ok()?;
+        }
+    }
+}
 /// Whether the game is still running. Anti-cheat (Riot Vanguard) can turn down even this limited
 /// query once a match starts; a refused query means the process is there, just hidden from us.
 pub fn alive(game: &GameProcess) -> bool {
-    match process(game.pid) {
-        Some(g) => g.start_time == game.start_time,
-        None => match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, game.pid) } {
-            // It opened, so process() turned it down for having exited.
-            Ok(h) => {
-                drop(Handle(h));
-                false
-            }
-            Err(e) => e.code() == ERROR_ACCESS_DENIED.to_hresult(),
-        },
+    match query(game.pid) {
+        Query::Running(g) => g.same(game),
+        Query::Exited => false,
+        Query::Hidden => true,
     }
 }
 /// The captured window is still there and still belongs to the same game.
@@ -164,22 +199,43 @@ fn graphics_process(pid: u32) -> bool {
         }
     }
 }
-/// The foreground window when it's a game to capture. None when it isn't, or when it's `current`,
-/// the game already being captured: that one was checked when it was picked, and checking again
-/// would list the game's modules twice a second while it plays.
-fn automatic(current: Option<&Window>) -> Option<Window> {
+fn class_name(hwnd: HWND) -> String {
+    let mut class = [0u16; 256];
+    let n = unsafe { GetClassNameW(hwnd, &mut class) }.max(0) as usize;
+    String::from_utf16_lossy(&class[..n])
+}
+fn is_league_client(w: &Window) -> bool {
+    crate::capture_policy::league_client(&w.process.name, &class_name(HWND(w.handle as *mut _)))
+}
+/// The League client's main window, wherever it is, for after a match.
+fn league_client() -> Option<Window> {
+    windows().ok()?.into_iter().find(is_league_client)
+}
+/// The foreground window when it's a game to capture, or the League client. Err when it isn't, or
+/// when it's `current`, the game already being captured: that one was checked when it was picked,
+/// and checking again would list the game's modules twice a second while it plays. The error says
+/// why a known game's window was passed over, for the capture status and the log.
+fn automatic(current: Option<&Window>) -> std::result::Result<Window, Option<String>> {
     unsafe {
         let hwnd = GetForegroundWindow();
         if current.is_some_and(|w| w.handle == hwnd.0 as usize) {
-            return None;
+            return Err(None);
         }
-        let w = inspect(hwnd)?;
-        if crate::capture_policy::excluded(&w.process.name) { return None; }
+        let Some(w) = inspect(hwnd) else { return Err(None) };
+        if crate::capture_policy::excluded(&w.process.name) { return Err(None); }
+        let class = class_name(hwnd);
+        let known = crate::capture_policy::known_game(&w.process.name, &class);
+        let skip = |why: &str| Err(known.then(|| format!("{} {why}", w.title)));
         if IsIconic(hwnd).as_bool() {
-            return None;
+            return skip("is minimized");
+        }
+        if crate::capture_policy::league_client(&w.process.name, &class) {
+            return Ok(w);
         }
         let mut rect = RECT::default();
-        GetWindowRect(hwnd, &mut rect).ok()?;
+        if GetWindowRect(hwnd, &mut rect).is_err() {
+            return skip("has no size yet");
+        }
         let mut monitor = MONITORINFO {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
             ..Default::default()
@@ -190,21 +246,22 @@ fn automatic(current: Option<&Window>) -> Option<Window> {
         )
         .as_bool()
         {
-            return None;
+            return skip("is on no screen");
         }
         let m = monitor.rcMonitor;
         if !crate::capture_policy::fullscreen([rect.left,rect.top,rect.right,rect.bottom],[m.left,m.top,m.right,m.bottom]) {
             // Not the size of the screen: only a window that is clearly a game counts.
             let mut client = RECT::default();
-            GetClientRect(hwnd, &mut client).ok()?;
-            let mut class = [0u16; 256];
-            let n = GetClassNameW(hwnd, &mut class).max(0) as usize;
-            let class = String::from_utf16_lossy(&class[..n]);
-            if !crate::capture_policy::windowed_game(&w.process.name, &class, (client.right - client.left, client.bottom - client.top)) {
-                return None;
+            if GetClientRect(hwnd, &mut client).is_err() {
+                return skip("has no size yet");
+            }
+            let size = (client.right - client.left, client.bottom - client.top);
+            if !crate::capture_policy::windowed_game(&w.process.name, &class, size) {
+                return skip(&format!("is too small to capture ({}x{})", size.0, size.1));
             }
         }
-        graphics_process(w.process.pid).then_some(w)
+        // A known game needn't show its modules: anti-cheat may hide them in odd ways.
+        if known || graphics_process(w.process.pid) { Ok(w) } else { Err(None) }
     }
 }
 /// A window's own picture (no title bar or borders) within its captured frame, as x, y, width, height.
@@ -379,7 +436,7 @@ impl Session {
             );
             let hwnd = HWND(window.handle as *mut _);
             ensure!(
-                inspect(hwnd).is_some_and(|w| w.process == window.process),
+                inspect(hwnd).is_some_and(|w| w.process.same(&window.process)),
                 "Selected window closed or changed"
             );
             let interop: IGraphicsCaptureItemInterop =
@@ -786,20 +843,30 @@ impl Backend for WindowBackend {
         // window being remade), wait and try again here rather than stopping the whole capture.
         let mut retry_at = Instant::now();
         let mut alive_checked = Instant::now() - Duration::from_secs(1);
+        // Why automatic capture last passed over a game's window, while waiting for one.
+        let mut passed: Option<String> = None;
         output.connecting();
         while !*cancel.borrow() && cancel.has_changed().is_ok() {
             if auto && checked.elapsed() >= Duration::from_millis(500) {
                 checked = Instant::now();
-                if let Some(w) = automatic(selected.as_ref()) {
-                    if selected
-                        .as_ref()
-                        .is_none_or(|old| old.handle != w.handle || old.process != w.process)
-                    {
-                        session = None;
-                        selected = Some(w);
-                        received = false;
-                        output.clear("Connecting to the game");
+                match automatic(selected.as_ref()) {
+                    Ok(w) => {
+                        passed = None;
+                        // The League client stands in only while no game is being captured, so
+                        // looking at it during a match doesn't take the match off the stream.
+                        let game_on = selected.as_ref().is_some_and(|old| !is_league_client(old));
+                        if !(game_on && is_league_client(&w))
+                            && selected
+                                .as_ref()
+                                .is_none_or(|old| old.handle != w.handle || !old.process.same(&w.process))
+                        {
+                            session = None;
+                            selected = Some(w);
+                            received = false;
+                            output.clear("Connecting to the game");
+                        }
                     }
+                    Err(why) => passed = why,
                 }
             }
             // The process check opens the process, so not on every frame.
@@ -812,12 +879,19 @@ impl Backend for WindowBackend {
                     .as_ref()
                     .is_some_and(|s| s.closed.load(std::sync::atomic::Ordering::Relaxed))
             {
+                let after_match = selected.as_ref().is_some_and(|w| crate::capture_policy::league_match(&w.process.name));
                 session = None;
-                selected = None;
                 received = false;
-                output.clear(
-                    "Captured game closed; waiting for another game",
-                );
+                // A League match closes its window when it ends, and the client comes back:
+                // show the client straight away, the match's last picture staying up meanwhile.
+                selected = if auto && after_match { league_client() } else { None };
+                if selected.is_some() {
+                    output.waiting("Match over; switching to the League client");
+                } else {
+                    output.clear(
+                        "Captured game closed; waiting for another game",
+                    );
+                }
                 if !auto {
                     anyhow::bail!("Selected window closed; choose another window")
                 }
@@ -892,7 +966,10 @@ impl Backend for WindowBackend {
                     }
                 }
             } else {
-                output.waiting("Waiting for a fullscreen graphics application. Window capture is also available.");
+                match &passed {
+                    Some(why) => output.waiting(&format!("Waiting for the game: {why}")),
+                    None => output.waiting("Waiting for a fullscreen graphics application. Window capture is also available."),
+                }
                 std::thread::sleep(Duration::from_millis(50));
             }
         }

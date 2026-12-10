@@ -100,6 +100,14 @@ pub struct GameProcess {
     pub start_time: u64,
     pub name: String,
 }
+impl GameProcess {
+    /// The same running process. A start time of 0 is one that couldn't be read (an anti-cheat
+    /// hid the process), so the PID alone decides then.
+    pub fn same(&self, other: &Self) -> bool {
+        self.pid == other.pid
+            && (self.start_time == other.start_time || self.start_time == 0 || other.start_time == 0)
+    }
+}
 #[derive(Clone, Debug)]
 pub struct Snapshot {
     pub phase: Phase,

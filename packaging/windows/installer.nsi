@@ -9,6 +9,10 @@ Unicode true
 !ifndef VERSION
 !error "Pass -DVERSION=<version from Cargo.toml>"
 !endif
+; Windows file versions are numbers only: 0.60.0 for a 0.60.0-preview.1 build.
+!ifndef FILEVERSION
+!define FILEVERSION "${VERSION}"
+!endif
 !ifndef OUTPUT
 !define OUTPUT "Rosorah-Studio-${VERSION}-Setup.exe"
 !endif
@@ -17,10 +21,10 @@ OutFile "${OUTPUT}"
 InstallDir "$LOCALAPPDATA\Programs\Rosorah Studio"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
-VIProductVersion "${VERSION}.0"
+VIProductVersion "${FILEVERSION}.0"
 VIAddVersionKey /LANG=1033 "ProductName" "Rosorah Studio"
 VIAddVersionKey /LANG=1033 "FileDescription" "Rosorah Studio installer"
-VIAddVersionKey /LANG=1033 "FileVersion" "${VERSION}.0"
+VIAddVersionKey /LANG=1033 "FileVersion" "${FILEVERSION}.0"
 VIAddVersionKey /LANG=1033 "ProductVersion" "${VERSION}"
 VIAddVersionKey /LANG=1033 "LegalCopyright" "Rosorah Studio contributors"
 !define MUI_ABORTWARNING

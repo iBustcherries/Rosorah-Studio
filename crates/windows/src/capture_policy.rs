@@ -14,10 +14,17 @@ pub fn excluded(path:&str)->bool{
 pub fn windowed_game(path:&str,class:&str,client:(i32,i32))->bool{
  let name=file_name(path);
  if client.0<640||client.1<360||launcher(&name){return false;}
- matches!(class,"UnityWndClass"|"UnrealWindow"|"RiotWindowClass"|"SDL_app"|"GLFW30"|"LWJGL"|"Valve001"|"CryENGINE"|"YYGameMakerYY")
-  ||matches!(name.as_str(),"league of legends.exe"|"valorant-win64-shipping.exe"|"hearthstone.exe")
-  ||(library(path)&&!class.starts_with("Chrome_WidgetWin"))
+ known_game(path,class)||(library(path)&&!class.starts_with("Chrome_WidgetWin"))
 }
+/// A window that is a game by its engine or its name alone, so its modules needn't be checked.
+pub fn known_game(path:&str,class:&str)->bool{
+ matches!(class,"UnityWndClass"|"UnrealWindow"|"RiotWindowClass"|"SDL_app"|"GLFW30"|"LWJGL"|"Valve001"|"CryENGINE"|"YYGameMakerYY")
+  ||matches!(file_name(path).as_str(),"league of legends.exe"|"valorant-win64-shipping.exe"|"hearthstone.exe")
+}
+/// A League of Legends match.
+pub fn league_match(path:&str)->bool{file_name(path)=="league of legends.exe"}
+/// The League client's main window (lobby, champion select, post-game), shown between matches.
+pub fn league_client(path:&str,class:&str)->bool{file_name(path)=="leagueclientux.exe"&&class=="RCLIENT"}
 fn file_name(path:&str)->String{path.rsplit(['\\','/']).next().unwrap_or("").to_ascii_lowercase()}
 /// Launchers, crash reporters, and streaming tools that come from game stores or engines (avatars,
 /// wallpapers, scaling): never a game, even though Unity draws some of them.
@@ -65,6 +72,13 @@ pub fn renderer(module:&str)->bool{matches!(module.to_ascii_lowercase().as_str()
   assert!(!windowed_game(r"C:\Program Files (x86)\Hearthstone\Hearthstone.exe","UnityWndClass",(400,300)));
   assert!(!windowed_game(r"N:\SteamLibrary\steamapps\common\VTube Studio\VTube Studio.exe","UnityWndClass",(1280,720)));
   assert!(!windowed_game(r"D:\SteamLibrary\steamapps\common\wallpaper_engine\wallpaper64.exe","WPEWindow",(1920,1080)));
+ }
+ #[test]fn league_client_is_only_its_main_window(){
+  assert!(league_client(r"C:\Riot Games\League of Legends\LeagueClientUx.exe","RCLIENT"));
+  assert!(!league_client(r"C:\Riot Games\League of Legends\LeagueClientUx.exe","Chrome_WidgetWin_1"));
+  assert!(!league_client(r"C:\Riot Games\Riot Client\RiotClientServices.exe","RCLIENT"));
+  assert!(league_match("League of Legends.exe")&&!league_match("LeagueClientUx.exe"));
+  assert!(known_game("League of Legends.exe","Other")&&known_game(r"D:\x\game.exe","UnrealWindow")&&!known_game(r"D:\x\game.exe","Other"));
  }
  #[test]fn crop_keeps_the_client_area_inside_the_frame(){
   assert_eq!(crop([8,31,1600,900],(1616,939)),Some([8,31,1600,900]));
