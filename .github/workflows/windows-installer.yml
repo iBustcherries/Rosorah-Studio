@@ -1,0 +1,44 @@
+name: Windows installer
+# Builds Rosorah-Studio-<version>-Setup.exe for a release branch with the same scripts used on a
+# Windows PC (build.ps1, then build-installer.ps1), so a release doesn't need one.
+on:
+  push:
+    branches: ['release/**']
+  workflow_dispatch:
+jobs:
+  installer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: ilammy/msvc-dev-cmd@v1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install verified media SDK
+        shell: pwsh
+        run: ./packaging/windows/install-gstreamer.ps1
+      - name: NSIS
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) { choco install nsis -y --no-progress }
+          "${env:ProgramFiles(x86)}\NSIS" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - name: Sign-in registrations
+        shell: pwsh
+        env:
+          ACCOUNTS: ${{ secrets.ROSORAH_ACCOUNTS_DEFAULTS }}
+        # Without the secret the installer still builds; its Connect buttons then ask for an app registration.
+        run: if ($env:ACCOUNTS) { [IO.File]::WriteAllText('packaging/accounts-defaults.json', $env:ACCOUNTS) }
+      - name: Application bundle
+        shell: pwsh
+        run: |
+          $env:GSTREAMER_1_0_ROOT_MSVC_X86_64 = 'C:\gstreamer\1.0\msvc_x86_64'
+          ./packaging/windows/build.ps1
+      - name: Installer
+        shell: pwsh
+        run: ./packaging/windows/build-installer.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: dist/*-Setup.exe
+          if-no-files-found: error
