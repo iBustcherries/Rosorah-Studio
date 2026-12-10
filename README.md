@@ -9,18 +9,23 @@ scenes, multistreaming, unified chat, alerts and automations live in one app.
 **[Download the latest release](https://github.com/iBustcherries/RosorahStudio-releases/releases/latest)**
 · Windows 10/11 installer, Fedora `.rpm`, Ubuntu/Debian `.deb`
 
-## What's new in 0.59.0
+## What's new in 0.60.0
+
+- **Games keep more of their frame rate with NVIDIA (Windows):** the NVIDIA encoder now gets
+  frames through Direct3D 11, and while a game is captured, Rosorah and its encoder wait behind
+  the game on the graphics card.
+- **Auto (prefer GPU) picks the best encoder:** it tries your best graphics card's encoder first,
+  tells you when an old NVIDIA driver forces software, and can use Intel Quick Sync on Windows.
+- **Streams don't end when the encoder falls behind** for a moment, such as when a game starts.
+- **League of Legends:** game capture shows the League client between matches, then the next
+  match.
+- **Headphone monitoring no longer stutters on Linux.**
+
+## 0.59.0
 
 - **Change your category right under the stream title:** the Stream panel shows your Twitch and
   Kick category with its box art. Search as you type, and one click sets the game on both
   platforms at once, keeping your title.
-
-## 0.58.0
-
-- **Lighter while you play:** while a game is focused, Rosorah's preview redraws at most 30
-  times a second instead of on every captured frame, and Windows game capture no longer copies
-  out every frame of a high frame rate game (Windows 11 24H2+). Your stream is unchanged; the
-  game gets more of your graphics card.
 
 ## Screenshots
 
