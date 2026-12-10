@@ -1381,7 +1381,32 @@ impl Monitor {
         let mut stdin = child.stdin.take().unwrap();
         let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<f32>>(3);
         thread::spawn(move || {
+            // pw-cat plays whatever is in the pipe when the sound card asks, often 2048 frames
+            // (43 ms) at once, while the mixer sends 10 ms blocks: with nothing queued, every
+            // other request came up short and the headphones stuttered. Keep a cushion, topped
+            // up or trimmed as the mixer's clock and the sound card's drift apart.
+            const FRAME: usize = 8;
+            const TARGET: usize = 5760 * FRAME; // 120 ms
+            const LOW: usize = 1920 * FRAME; // 40 ms
+            const HIGH: usize = 7680 * FRAME; // 160 ms, under the 64 KiB pipe
+            let fd = std::os::fd::AsRawFd::as_raw_fd(&stdin);
+            let queued = || {
+                let mut n: libc::c_int = 0;
+                (unsafe { libc::ioctl(fd, libc::FIONREAD, &mut n) } == 0).then_some(n.max(0) as usize)
+            };
+            if stdin.write_all(&[0; TARGET]).is_err() {
+                return;
+            }
             for pcm in rx {
+                match queued() {
+                    Some(n) if n > HIGH => continue,
+                    Some(n) if n < LOW => {
+                        if stdin.write_all(&vec![0; (TARGET - n) / FRAME * FRAME]).is_err() {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
                 let bytes: Vec<_> = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
                 if stdin.write_all(&bytes).is_err() {
                     break;
