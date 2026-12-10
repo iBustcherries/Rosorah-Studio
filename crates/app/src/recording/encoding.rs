@@ -258,7 +258,7 @@ pub(super) struct Selection {
 /// When a graphics card's encoder failed only because its driver is too old, what to do about it.
 /// FFmpeg says so for NVENC; AMF gives no such message for H.264.
 fn driver_advice(codecs: &Codecs, error: &str) -> Option<String> {
-    if codecs.acceleration != Acceleration::Nvenc
+    if codecs.video != "h264_nvenc"
         || !(error.contains("required nvenc API version") || error.contains("minimum required Nvidia driver"))
     {
         return None;
@@ -363,6 +363,8 @@ fn rank(codecs: &Codecs, gpus: &[Gpu]) -> (i32, Option<String>) {
     let gpu = match &codecs.acceleration {
         Acceleration::Software => return (0, None),
         Acceleration::Nvenc => best(NVIDIA),
+        #[cfg(windows)]
+        Acceleration::NvencD3d11 => best(NVIDIA),
         #[cfg(windows)]
         Acceleration::Amf => best(AMD),
         Acceleration::Qsv => best(INTEL),
@@ -1029,7 +1031,7 @@ mod tests {
         assert_eq!(tried.len(), 1);
         // A current card keeps NVENC first.
         let selection = choose(ENCODERS, &[], &[gpu(NVIDIA, "NVIDIA GeForce RTX 5060 Ti", true)], RecordingEncoder::Auto, |_| Ok(()), || false, |_| {}).unwrap();
-        assert_eq!(selection.codecs.acceleration, Acceleration::Nvenc);
+        assert_eq!(selection.codecs.video, "h264_nvenc");
     }
     #[test]
     fn outdated_nvidia_driver_is_named_when_software_takes_over() {
@@ -1038,8 +1040,8 @@ mod tests {
             &[],
             &[gpu(NVIDIA, "NVIDIA GeForce RTX 3060", true)],
             RecordingEncoder::Auto,
-            |c| match c.acceleration {
-                Acceleration::Nvenc => bail!("FFmpeg encoder check failed (exit code: 1): [h264_nvenc @ 0x1] Driver does not support the required nvenc API version. Required: 13.0 Found: 12.1\n[h264_nvenc @ 0x1] The minimum required Nvidia driver for nvenc is 570.0 or newer"),
+            |c| match c.video {
+                "h264_nvenc" => bail!("FFmpeg encoder check failed (exit code: 1): [h264_nvenc @ 0x1] Driver does not support the required nvenc API version. Required: 13.0 Found: 12.1\n[h264_nvenc @ 0x1] The minimum required Nvidia driver for nvenc is 570.0 or newer"),
                 _ => Ok(()),
             },
             || false,
