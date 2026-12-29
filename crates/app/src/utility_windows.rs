@@ -35,6 +35,17 @@ impl Studio {
   if views.is_empty(){ui.label("Start a recording or stream to see output timing.");}
   for(name,v)in views{ui.separator();ui.strong(name);ui.label(format!("Last render: {:.1} ms · missed render deadlines: {}",v.render_ms,v.missed_frames));ui.label(format!("Encoder backlog: {} ms · discarded queued frames: {}",v.encoder_lag_ms,v.queue_drops));ui.small(&v.encoder);}
   if let Some(stream)=&self.live_stream{ui.separator();for d in stream.destinations(){ui.label(format!("{}: {} · connection attempts {}",d.name,d.phase.label(),d.attempts));if !d.detail.is_empty(){ui.small(&d.detail);}}}
+  #[cfg(feature = "test-build")]
+  {
+   ui.separator();ui.strong("Engine comparison");
+   let sample=&self.engine_meter.sample;
+   ui.label(format!("Rosorah and its FFmpeg programs: {} of one processor core",sample.cpu.map_or("—".into(),|c|format!("{c:.1}%"))));
+   let encode=crate::recording::direct::STATS.encode_us.load(std::sync::atomic::Ordering::Relaxed);
+   if encode>0&&(self.live_stream.is_some()||self.live_recording.is_some()){ui.label(format!("OBS-style encoder: {:.2} ms a frame",encode as f32/1000.));}
+   for(name,dropped,backlog,kbps)in &sample.destinations{ui.label(format!("{name}: {kbps} kbps · {backlog} ms waiting to send · {dropped} frames dropped"));}
+   match self.engine_meter.log_path(){Some(path)=>{ui.small(format!("Logging each second to {}",path.display()));}None=>{ui.small("While you record or stream, each second is logged to a CSV file in the settings folder's logs, to compare runs.");}}
+   ctx.request_repaint_after(Duration::from_secs(1));
+  }
   ui.separator();ui.label("Missed render deadlines indicate compositor/scheduling pressure. Growing encoder backlog indicates output processing is falling behind. Destination reconnects indicate an output/network problem. GPU busy includes other apps and games.");
  });self.tools.performance=open;}
 }

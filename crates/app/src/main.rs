@@ -85,6 +85,8 @@ mod updates;
 mod identity;
 #[cfg(feature = "test-build")]
 mod ff;
+#[cfg(feature = "test-build")]
+mod engine_stats;
 mod studio;
 mod video;
 mod virtual_camera;

@@ -57,7 +57,7 @@ nnnoiseless = { version = "0.5.2", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 rosorah-windows = { path = "../windows" }
-windows = { version = "0.58", features = ["Foundation", "Foundation_Collections", "Media_Control", "Storage_Streams", "Win32_System_WinRT"] }
+windows = { version = "0.58", features = ["Foundation", "Foundation_Collections", "Media_Control", "Storage_Streams", "Win32_System_WinRT", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading"] }
 rfd = { version = "0.15", default-features = false }
 
 [target.'cfg(not(windows))'.dependencies]

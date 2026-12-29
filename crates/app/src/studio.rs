@@ -941,6 +941,8 @@ pub struct Studio {
     frame: u32,
     last_preview: Instant,
     resources: Resources,
+    #[cfg(feature = "test-build")]
+    pub(crate) engine_meter: crate::engine_stats::Meter,
     last_stats: Instant,
     chat: ChatFeed,
     event_history: crate::activity::History,
@@ -1428,6 +1430,8 @@ impl Studio {
             frame: 0,
             last_preview: Instant::now(),
             resources: Resources::default(),
+            #[cfg(feature = "test-build")]
+            engine_meter: Default::default(),
             last_stats: Instant::now() - Duration::from_secs(2),
             chat: ChatFeed::new(500),
             event_history: crate::activity::History::load(
@@ -2509,9 +2513,15 @@ impl Studio {
             self.resources.sample();
             self.last_stats = Instant::now();
         }
+        #[cfg(feature = "test-build")]
+        {
+            let view = self.live_stream.as_ref().map(|s| s.view()).or_else(|| self.live_recording.as_ref().map(|r| r.view()));
+            let live = view.filter(|v| v.phase == crate::recording::Phase::Recording).map(|v| (v.encoder, v.render_ms, v.missed_frames, v.queue_drops, v.encoder_lag_ms));
+            self.engine_meter.tick(self.resources.gpu.iter().map(|(_, v)| *v).max(), live);
+        }
         let fmt = |v: Option<f32>| v.map(|v| format!("{v:.1}%")).unwrap_or_else(|| "—".into());
         egui::TopBottomPanel::bottom("footer").exact_height(32.).show(ctx,|ui|{ui.horizontal_centered(|ui|{
-            note(ui,concat!("Rosorah Studio ",env!("CARGO_PKG_VERSION")));
+            note(ui,format!("{} {}",crate::identity::NAME,env!("CARGO_PKG_VERSION")));
             // A quiet reminder in the footer; the window with the details opens from it.
             let offer = match self.updates.state() {
                 crate::updates::State::Available(r) if r.version != self.project.preferences.workspace.skipped_update => Some(format!("⬆ Update {} available", r.version)),
