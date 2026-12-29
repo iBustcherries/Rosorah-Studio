@@ -1315,7 +1315,7 @@ impl Studio {
             project,
             project_path,
             page: match page.as_str() {
-                "settings" | "streaming" | "accounts" | "donations" | "announcements" | "hotkeys" | "advanced" | "audio-tracks" | "twitch-vod" => Page::Settings,
+                "settings" | "streaming" | "accounts" | "donations" | "announcements" | "hotkeys" | "advanced" | "audio-tracks" | "twitch-vod" | "video" => Page::Settings,
                 "automation-preview" | "alerts" | "alert-guide" | "alert-guide-media" | "alert-guide-finish" => Page::Alerts,
                 _ => Page::Studio,
             },
@@ -1333,6 +1333,8 @@ impl Studio {
                 Settings::Audio
             } else if page == "twitch-vod" {
                 Settings::Accounts
+            } else if page == "video" {
+                Settings::Video
             } else {
                 Settings::Appearance
             },
@@ -1911,7 +1913,7 @@ impl Studio {
                         crate::title_bar::show_buttons(ui, &crate::title_bar::buttons().left);
                         ui.add_space(8.);
                     }
-                    ui.label(RichText::new("Rosorah Studio").size(22.).strong());
+                    ui.label(RichText::new(crate::identity::NAME).size(22.).strong());
                     ui.add_space(24.);
                     for (p, label) in [
                         (Page::Studio, "Studio"),
