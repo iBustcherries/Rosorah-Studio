@@ -1,9 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Rosorah Studio Test
-Comment=Rosorah Studio with the OBS-style output engine to try
-Exec=rosorah-studio-test
-Icon=io.rosorah.Studio
-Terminal=false
-Categories=AudioVideo;Video;
-StartupWMClass=io.rosorah.StudioTest

@@ -4,7 +4,6 @@
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 mod relay;
-#[cfg(feature = "test-build")]
 pub mod direct;
 use anyhow::{Context, Result, ensure};
 use auroracast_core::Project;

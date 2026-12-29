@@ -1072,12 +1072,12 @@ pub enum RecordingEncoder {
     Software,
 }
 
-/// How finished frames become a stream or recording. Classic hands raw frames to FFmpeg programs;
-/// OBS-style (test build only) encodes inside Rosorah from the graphics card, like OBS.
+/// How finished frames become a stream or recording. OBS-style encodes inside Rosorah from the
+/// graphics card, like OBS; Classic hands raw frames to FFmpeg programs (Rosorah before 0.61).
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub enum OutputEngine {
-    #[default]
     Classic,
+    #[default]
     ObsStyle,
 }
 
@@ -1511,7 +1511,7 @@ impl Default for Project {
                 replay_seconds: 30,
                 scripts_enabled: Vec::new(),
                 recording_encoder: RecordingEncoder::Auto,
-                output_engine: OutputEngine::Classic,
+                output_engine: OutputEngine::ObsStyle,
                 auto_game_audio: true,
             },
         }

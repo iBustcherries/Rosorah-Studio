@@ -35,9 +35,8 @@ impl Studio {
   if views.is_empty(){ui.label("Start a recording or stream to see output timing.");}
   for(name,v)in views{ui.separator();ui.strong(name);ui.label(format!("Last render: {:.1} ms · missed render deadlines: {}",v.render_ms,v.missed_frames));ui.label(format!("Encoder backlog: {} ms · discarded queued frames: {}",v.encoder_lag_ms,v.queue_drops));ui.small(&v.encoder);}
   if let Some(stream)=&self.live_stream{ui.separator();for d in stream.destinations(){ui.label(format!("{}: {} · connection attempts {}",d.name,d.phase.label(),d.attempts));if !d.detail.is_empty(){ui.small(&d.detail);}}}
-  #[cfg(feature = "test-build")]
   {
-   ui.separator();ui.strong("Engine comparison");
+   ui.separator();ui.strong("Output engine");
    let sample=&self.engine_meter.sample;
    ui.label(format!("Rosorah and its FFmpeg programs: {} of one processor core",sample.cpu.map_or("—".into(),|c|format!("{c:.1}%"))));
    let encode=crate::recording::direct::STATS.encode_us.load(std::sync::atomic::Ordering::Relaxed);

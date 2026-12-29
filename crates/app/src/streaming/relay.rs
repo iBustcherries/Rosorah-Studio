@@ -241,7 +241,6 @@ pub fn save_replay(path: &std::path::Path) -> Result<()> {
 }
 /// Fills the replay buffer from FLV bytes as the OBS-style engine's muxer writes them, the way
 /// `dispatch` does from the FFmpeg program's; a tag not yet whole stays in `pending`.
-#[cfg(feature = "test-build")]
 pub(super) fn replay_ingest(pending: &mut Vec<u8>, started: &mut bool) -> Result<()> {
     if !*started {
         if pending.len() < 13 {

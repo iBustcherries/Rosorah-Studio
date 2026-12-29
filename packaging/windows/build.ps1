@@ -5,8 +5,9 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 Push-Location $root
 try {
     if (-not $env:GSTREAMER_1_0_ROOT_MSVC_X86_64) { throw 'Install the matching GStreamer MSVC x64 runtime and development packages first.' }
+    if (-not $env:FFMPEG_DIR -or -not (Test-Path "$env:FFMPEG_DIR\lib\avcodec.lib")) { throw 'Run install-ffmpeg-dev.ps1 first (FFmpeg libraries for the OBS-style output engine).' }
     $gst = $env:GSTREAMER_1_0_ROOT_MSVC_X86_64
-    $env:PATH = "$gst\bin;$env:PATH"
+    $env:PATH = "$gst\bin;$env:FFMPEG_DIR\bin;$env:PATH"
     $env:PKG_CONFIG_PATH = "$gst\lib\pkgconfig"
     foreach ($element in @('videoconvert','videoscale','appsink','appsrc','audioconvert','audioresample','wasapisink','mfvideosrc','decodebin','souphttpsrc')) {
         & "$gst\bin\gst-inspect-1.0.exe" $element | Out-Null
@@ -24,6 +25,8 @@ try {
     New-Item -ItemType Directory -Path $Output | Out-Null
     Copy-Item 'target/x86_64-pc-windows-msvc/release/rosorah-studio.exe' $Output
     Copy-Item 'target/x86_64-pc-windows-msvc/release/rosorah-windows-probe.exe' $Output
+    # The FFmpeg libraries the OBS-style output engine links (the classic engine's ffmpeg.exe comes with setup).
+    foreach ($dll in @('avcodec-63.dll', 'avformat-63.dll', 'avutil-61.dll', 'swresample-7.dll')) { Copy-Item (Join-Path $env:FFMPEG_DIR "bin\$dll") $Output }
     $env:RUSTFLAGS = '-C target-feature=+crt-static'
     cargo build --locked --release --target x86_64-pc-windows-msvc -p rosorah-camera --target-dir target/camera
     Remove-Item Env:RUSTFLAGS

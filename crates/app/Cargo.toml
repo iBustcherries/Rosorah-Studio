@@ -6,12 +6,12 @@ edition.workspace = true
 rust-version.workspace = true
 
 [features]
-# "Rosorah Studio Test": its own settings and identity, no auto-updates, and the OBS-style output
-# engine (in-process FFmpeg libraries) beside the classic one.
-test-build = ["dep:ffmpeg-sys-next"]
+# Release packages on Linux: FFmpeg 9.1 built into Rosorah for the OBS-style output engine, so it
+# works the same whatever FFmpeg the system has (development builds use the system's libraries).
+bundled-ffmpeg = ["ffmpeg-sys-next/build", "ffmpeg-sys-next/build-portable", "ffmpeg-sys-next/build-vaapi", "ffmpeg-sys-next/build-drm", "ffmpeg-sys-next/build-nvenc", "ffmpeg-sys-next/build-lib-gnutls"]
 
 [dependencies]
-ffmpeg-sys-next = { version = "9.1", optional = true, default-features = false, features = ["avcodec", "avformat"] }
+ffmpeg-sys-next = { version = "9.1", default-features = false, features = ["avcodec", "avformat"] }
 auroracast-core = { path = "../core" }
 auroracast-gpu = { path = "../gpu" }
 anyhow.workspace = true

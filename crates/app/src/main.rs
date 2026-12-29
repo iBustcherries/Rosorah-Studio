@@ -83,9 +83,7 @@ mod sports;
 mod streaming;
 mod updates;
 mod identity;
-#[cfg(feature = "test-build")]
 mod ff;
-#[cfg(feature = "test-build")]
 mod engine_stats;
 mod studio;
 mod video;
@@ -265,7 +263,6 @@ fn windows_runtime() {
 fn main() -> Result<()> {
     #[cfg(windows)]
     windows_runtime();
-    identity::seed_from_main();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(

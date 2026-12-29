@@ -10,6 +10,9 @@ jobs:
       - name: Install verified media SDK
         shell: pwsh
         run: ./packaging/windows/install-gstreamer.ps1
+      - name: FFmpeg libraries
+        shell: pwsh
+        run: ./packaging/windows/install-ffmpeg-dev.ps1
       - name: Check, test, and link Studio
         shell: pwsh
         run: |

@@ -277,27 +277,28 @@ struct AudioEncoder {
 }
 impl AudioEncoder {
     fn open(library: &encoding::Library, stream: usize) -> Result<Self> {
-        let (codec, av) = ff::Codec::encoder(library.audio)?;
-        let format = unsafe {
-            let c = &mut *codec.0;
-            c.sample_rate = RATE as i32;
-            c.time_base = ff::rational(1, RATE as i32);
-            sys::av_channel_layout_default(&mut c.ch_layout, 2);
-            c.flags |= sys::AV_CODEC_FLAG_GLOBAL_HEADER as i32;
-            let mut formats: *const std::ffi::c_void = ptr::null();
-            let mut count = 0;
-            sys::avcodec_get_supported_config(codec.0, av, sys::AVCodecConfig::AV_CODEC_CONFIG_SAMPLE_FORMAT, 0, &mut formats, &mut count);
-            let formats = if formats.is_null() { &[][..] } else { std::slice::from_raw_parts(formats as *const sys::AVSampleFormat, count as usize) };
-            use sys::AVSampleFormat::*;
-            let format = [AV_SAMPLE_FMT_FLTP, AV_SAMPLE_FMT_FLT, AV_SAMPLE_FMT_S16, AV_SAMPLE_FMT_S32]
-                .into_iter()
-                .find(|f| formats.is_empty() || formats.contains(f))
-                .context("The audio encoder takes no sample format Rosorah makes")?;
-            c.sample_fmt = format;
-            format
+        // The first sample format the encoder accepts (asking it which it takes needs FFmpeg 7.1).
+        use sys::AVSampleFormat::*;
+        let mut last = None;
+        let (codec, av, format) = 'found: {
+            for format in [AV_SAMPLE_FMT_FLTP, AV_SAMPLE_FMT_FLT, AV_SAMPLE_FMT_S16, AV_SAMPLE_FMT_S32] {
+                let (codec, av) = ff::Codec::encoder(library.audio)?;
+                unsafe {
+                    let c = &mut *codec.0;
+                    c.sample_rate = RATE as i32;
+                    c.time_base = ff::rational(1, RATE as i32);
+                    sys::av_channel_layout_default(&mut c.ch_layout, 2);
+                    c.flags |= sys::AV_CODEC_FLAG_GLOBAL_HEADER as i32;
+                    c.sample_fmt = format;
+                }
+                let mut options = ff::Dict::new(&library.audio_options);
+                match ff::check(unsafe { sys::avcodec_open2(codec.0, av, &mut options.0) }, &format!("Open {}", library.audio)) {
+                    Ok(_) => break 'found (codec, av, format),
+                    Err(e) => last = Some(e),
+                }
+            }
+            return Err(last.unwrap());
         };
-        let mut options = ff::Dict::new(&library.audio_options);
-        ff::check(unsafe { sys::avcodec_open2(codec.0, av, &mut options.0) }, &format!("Open {}", library.audio))?;
         let frame_size = unsafe {
             let size = (*codec.0).frame_size;
             if size <= 0 || (*av).capabilities & sys::AV_CODEC_CAP_VARIABLE_FRAME_SIZE as i32 != 0 { 1024 } else { size as usize }
@@ -623,7 +624,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod benchmark {
     use super::*;
     /// The same 1080p60 recording on whichever engine ROSORAH_OUTPUT_ENGINE picks: how much

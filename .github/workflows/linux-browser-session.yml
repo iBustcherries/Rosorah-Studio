@@ -50,7 +50,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      # Ubuntu's FFmpeg 6.1 is enough to check the OBS-style engine against (packages build their own).
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libavcodec-dev libavformat-dev libva-dev libclang-dev
       - run: cargo clippy --locked -p rosorah-activation --all-targets -- -D warnings
       - run: cargo check --locked -p rosorah-studio --all-targets
 # Headless sway with software rendering: proves the helpers' Wayland paths, not a given GPU driver.

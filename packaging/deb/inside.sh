@@ -6,7 +6,8 @@ rm -f /etc/apt/apt.conf.d/docker-clean
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends ca-certificates curl build-essential pkg-config \
     libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libdrm-dev \
-    g++-multilib libvulkan-dev libgl-dev rsync python3-venv >/dev/null
+    g++-multilib libvulkan-dev libgl-dev rsync python3-venv \
+    git nasm libclang-dev libva-dev libgnutls28-dev libffmpeg-nvenc-dev >/dev/null
 export PATH="/root/.cargo/bin:$PATH" CARGO_TARGET_DIR=/work/target
 if ! command -v cargo >/dev/null; then
     curl -sSf https://sh.rustup.rs | sh -s -- -y -q --profile minimal --default-toolchain 1.99.0 --no-modify-path
@@ -21,7 +22,8 @@ version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
 # Debian versions sort "~" before release, like the RPM: 0.32.0~preview.10.
 debversion="${version/-/\~}"
 echo "== Compiling Rosorah Studio $version for Ubuntu/Debian (this can take a long time)"
-cargo build --release --locked --offline
+# FFmpeg 9.1 is built into Rosorah for its OBS-style output engine (Ubuntu's is older).
+cargo build --release --locked --offline --features rosorah-studio/bundled-ffmpeg
 
 pkg=/work/pkg
 rm -rf "$pkg"
@@ -64,7 +66,7 @@ Version: ${debversion}-${DEB_REVISION:-1}
 Architecture: amd64
 Maintainer: iBustcherries <102161061+iBustcherries@users.noreply.github.com>
 Installed-Size: ${size}
-Depends: libc6 (>= 2.39), libgstreamer1.0-0, libgstreamer-plugins-base1.0-0, libdrm2, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-libav, gstreamer1.0-pipewire, pipewire-bin, python3 (>= 3.10), ffmpeg,
+Depends: libc6 (>= 2.39), libgstreamer1.0-0, libgstreamer-plugins-base1.0-0, libdrm2, libva2, libva-drm2, libgnutls30t64, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-libav, gstreamer1.0-pipewire, pipewire-bin, python3 (>= 3.10), ffmpeg,
  libnss3, libnspr4, libasound2t64, libdbus-1-3, libudev1, libexpat1, libfontconfig1, libfreetype6, libgbm1, libegl1, libgl1,
  libglib2.0-0t64, libbrotli1, libgssapi-krb5-2, libzstd1, zlib1g, libxkbcommon0, libxkbcommon-x11-0, libxkbfile1,
  libwayland-client0, libwayland-cursor0, libwayland-egl1, libx11-6, libx11-xcb1, libxcomposite1, libxdamage1, libxext6,

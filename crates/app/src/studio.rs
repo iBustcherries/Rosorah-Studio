@@ -19,9 +19,6 @@ fn muted() -> Color32 {
     crate::appearance::current().muted
 }
 pub fn default_project_path() -> PathBuf {
-    if cfg!(feature = "test-build") {
-        return crate::identity::config_dir().join("project.json");
-    }
     let base = auroracast_core::platform::config_root();
     migrate_project(&base)
 }
@@ -941,7 +938,6 @@ pub struct Studio {
     frame: u32,
     last_preview: Instant,
     resources: Resources,
-    #[cfg(feature = "test-build")]
     pub(crate) engine_meter: crate::engine_stats::Meter,
     last_stats: Instant,
     chat: ChatFeed,
@@ -1432,7 +1428,6 @@ impl Studio {
             frame: 0,
             last_preview: Instant::now(),
             resources: Resources::default(),
-            #[cfg(feature = "test-build")]
             engine_meter: Default::default(),
             last_stats: Instant::now() - Duration::from_secs(2),
             chat: ChatFeed::new(500),
@@ -2515,7 +2510,6 @@ impl Studio {
             self.resources.sample();
             self.last_stats = Instant::now();
         }
-        #[cfg(feature = "test-build")]
         {
             let view = self.live_stream.as_ref().map(|s| s.view()).or_else(|| self.live_recording.as_ref().map(|r| r.view()));
             let live = view.filter(|v| v.phase == crate::recording::Phase::Recording).map(|v| (v.encoder, v.render_ms, v.missed_frames, v.queue_drops, v.encoder_lag_ms));
@@ -7517,17 +7511,16 @@ impl Studio {
                             if ui.text_edit_singleline(&mut self.record_folder).changed() {
                                 self.project.preferences.recording_directory = self.record_folder.clone(); changed = true;
                             }
-                            #[cfg(feature = "test-build")]
                             {
                                 ui.add_space(10.);
                                 ui.strong("Output engine");
                                 use auroracast_core::OutputEngine;
                                 let engine = &mut self.project.preferences.output_engine;
                                 ui.horizontal(|ui| {
+                                    changed |= ui.selectable_value(engine, OutputEngine::ObsStyle, "OBS-style").changed();
                                     changed |= ui.selectable_value(engine, OutputEngine::Classic, "Classic").changed();
-                                    changed |= ui.selectable_value(engine, OutputEngine::ObsStyle, "OBS-style (test)").changed();
                                 });
-                                note(ui, "Classic sends frames to FFmpeg programs. OBS-style encodes inside Rosorah straight from the graphics card and drops frames the way OBS does when the connection can't keep up. Takes effect at the next Record or Go live.");
+                                note(ui, "OBS-style encodes inside Rosorah straight from the graphics card, using much less of the processor, and drops frames the way OBS does when the connection can't keep up. Classic sends frames to FFmpeg programs, as Rosorah did before 0.61; it's used on its own when OBS-style can't start. Takes effect at the next Record or Go live.");
                             }
                             if self.advanced() {
                                 ui.add_space(10.);

@@ -18,7 +18,9 @@ tilde='~'
 pkgversion="${cargo_version/-/$tilde}"
 
 echo "== Compiling Rosorah Studio $cargo_version (this can take a long time)"
-cargo build --release --locked
+# FFmpeg 9.1 is built into Rosorah for its OBS-style output engine, so the package works whatever
+# FFmpeg the system has (it needs nasm, libva-devel, gnutls-devel, nv-codec-headers and clang).
+cargo build --release --locked --features rosorah-studio/bundled-ffmpeg
 
 work="$root/target/rpm-work"
 rm -rf "$work"

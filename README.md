@@ -9,7 +9,22 @@ scenes, multistreaming, unified chat, alerts and automations live in one app.
 **[Download the latest release](https://github.com/iBustcherries/RosorahStudio-releases/releases/latest)**
 · Windows 10/11 installer, Fedora `.rpm`, Ubuntu/Debian `.deb`
 
-## What's new in 0.60.0
+## What's new in 0.61.0
+
+- **A new output engine that works like OBS, using a fraction of the processor:** Rosorah now
+  encodes inside itself straight from the graphics card instead of handing every frame to FFmpeg
+  programs. On Linux with VA-API the finished frame never leaves the graphics card (a 1080p60
+  recording took about a quarter of the processor time it did). Every platform gets its own
+  connection inside Rosorah too.
+- **Streams ride out a slow connection like OBS:** when a platform can't keep up, Rosorah drops the
+  least important frames first (never sound or keyframes) instead of falling behind until it
+  reconnects.
+- **Performance details** (Help) shows how much of the processor Rosorah and its FFmpeg programs
+  use, and each platform's bitrate, backlog and dropped frames, logged to a file while you're live.
+- The previous engine is still there as **Classic** in Settings > Video & recording, and Rosorah
+  uses it by itself when the new one can't start.
+
+## 0.60.0
 
 - **Games keep more of their frame rate with NVIDIA (Windows):** the NVIDIA encoder now gets
   frames through Direct3D 11, and while a game is captured, Rosorah and its encoder wait behind

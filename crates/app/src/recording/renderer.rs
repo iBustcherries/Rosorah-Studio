@@ -23,11 +23,11 @@ pub enum Format {
     Rgba,
     /// NV12 drawn straight into the output's encoder surfaces (OBS-style engine): nothing is
     /// copied out of the graphics card.
-    #[cfg(all(feature = "test-build", target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     Surfaces(Nv12),
 }
 /// Memory an output's encoder reads, which the renderer draws into instead of copying out.
-#[cfg(all(feature = "test-build", target_os = "linux"))]
+#[cfg(target_os = "linux")]
 pub trait SurfaceSource: Send + Sync {
     /// A free surface: its id, and the handle the output gets back with the finished picture.
     fn take(&self) -> Result<(u32, SurfaceFrame)>;
@@ -35,7 +35,7 @@ pub trait SurfaceSource: Send + Sync {
     fn export(&self, surface: u32) -> Result<(std::os::fd::OwnedFd, u64, u32, u32)>;
 }
 /// An encoder surface holding a finished picture.
-#[cfg(all(feature = "test-build", target_os = "linux"))]
+#[cfg(target_os = "linux")]
 pub struct SurfaceFrame(pub Box<dyn std::any::Any + Send + Sync>);
 impl Format {
     /// What an encoder gets for a canvas: NV12 at the canvas's size when possible.
@@ -50,7 +50,7 @@ pub struct Picture {
     /// How long drawing it took.
     pub render: Duration,
     /// For `Format::Surfaces`: the encoder surface it was drawn into (`data` is then empty).
-    #[cfg(all(feature = "test-build", target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     pub surface: Option<Arc<SurfaceFrame>>,
 }
 #[derive(Default)]
@@ -80,7 +80,7 @@ struct Subscriber {
     period: Duration,
     next: Instant,
     inbox: Inbox,
-    #[cfg(all(feature = "test-build", target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     surfaces: Option<Arc<dyn SurfaceSource>>,
 }
 #[derive(Default)]
@@ -102,14 +102,14 @@ pub struct Subscription {
 impl Subscription {
     /// Starts receiving `canvas` as `format`, `fps` times a second.
     pub fn new(project: &Project, frames: FrameReader, canvas: &Canvas, format: Format, fps: u32) -> Self {
-        Self::subscribe(project, frames, canvas, format, fps, #[cfg(all(feature = "test-build", target_os = "linux"))] None)
+        Self::subscribe(project, frames, canvas, format, fps, #[cfg(target_os = "linux")] None)
     }
     /// Starts receiving `canvas` drawn into `surfaces`, an encoder's memory, `fps` times a second.
-    #[cfg(all(feature = "test-build", target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     pub fn into_surfaces(project: &Project, frames: FrameReader, canvas: &Canvas, picture: Nv12, fps: u32, surfaces: Arc<dyn SurfaceSource>) -> Self {
         Self::subscribe(project, frames, canvas, Format::Surfaces(picture), fps, Some(surfaces))
     }
-    fn subscribe(project: &Project, frames: FrameReader, canvas: &Canvas, format: Format, fps: u32, #[cfg(all(feature = "test-build", target_os = "linux"))] surfaces: Option<Arc<dyn SurfaceSource>>) -> Self {
+    fn subscribe(project: &Project, frames: FrameReader, canvas: &Canvas, format: Format, fps: u32, #[cfg(target_os = "linux")] surfaces: Option<Arc<dyn SurfaceSource>>) -> Self {
         let (lock, wake) = &*HUB;
         let mut hub = lock.lock().unwrap();
         hub.next_id += 1;
@@ -128,7 +128,7 @@ impl Subscription {
             .min()
             .unwrap_or_else(Instant::now);
         let inbox = Inbox::default();
-        hub.subscribers.push(Subscriber { id, canvas: canvas.clone(), format, period, next, inbox: inbox.clone(), #[cfg(all(feature = "test-build", target_os = "linux"))] surfaces });
+        hub.subscribers.push(Subscriber { id, canvas: canvas.clone(), format, period, next, inbox: inbox.clone(), #[cfg(target_os = "linux")] surfaces });
         if !hub.running {
             hub.running = true;
             if let Err(e) = thread::Builder::new().name("rosorah-renderer".into()).spawn(run) {
@@ -195,7 +195,7 @@ struct Job {
     formats: Vec<Format>,
     deliveries: Vec<(Inbox, usize)>,
     /// Outputs taking this drawing in their own encoder surfaces.
-    #[cfg(all(feature = "test-build", target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     surfaces: Vec<(u64, Inbox, Nv12, Arc<dyn SurfaceSource>)>,
 }
 /// A frame on its way out of the graphics card.
@@ -219,7 +219,7 @@ fn run() {
     let mut scene = Scene::default();
     let mut pending: HashMap<u64, Pending> = HashMap::new();
     let mut tag = 0u64;
-    #[cfg(all(feature = "test-build", target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     let mut surfaces = Surfaces::default();
     loop {
         // Who's due now, and the project to draw.
@@ -246,12 +246,12 @@ fn run() {
                 let job = match jobs.iter_mut().position(|j| j.canvas.id == s.canvas.id && (j.canvas.width, j.canvas.height) == (s.canvas.width, s.canvas.height)) {
                     Some(i) => &mut jobs[i],
                     None => {
-                        jobs.push(Job { due, canvas: s.canvas.clone(), formats: Vec::new(), deliveries: Vec::new(), #[cfg(all(feature = "test-build", target_os = "linux"))] surfaces: Vec::new() });
+                        jobs.push(Job { due, canvas: s.canvas.clone(), formats: Vec::new(), deliveries: Vec::new(), #[cfg(target_os = "linux")] surfaces: Vec::new() });
                         jobs.last_mut().unwrap()
                     }
                 };
                 job.due = job.due.min(due);
-                #[cfg(all(feature = "test-build", target_os = "linux"))]
+                #[cfg(target_os = "linux")]
                 if let (Format::Surfaces(picture), Some(surfaces)) = (s.format, &s.surfaces) {
                     job.surfaces.push((s.id, s.inbox.clone(), picture, surfaces.clone()));
                     continue;
@@ -263,7 +263,7 @@ fn run() {
                 job.deliveries.push((s.inbox.clone(), index));
             }
             let wake_at = hub.subscribers.iter().map(|s| s.next).min().unwrap();
-            #[cfg(all(feature = "test-build", target_os = "linux"))]
+            #[cfg(target_os = "linux")]
             surfaces.imported.retain(|(id, _), _| hub.subscribers.iter().any(|s| s.id == *id));
             (jobs, hub.project.clone(), hub.frames.clone(), wake_at)
         };
@@ -299,7 +299,7 @@ fn run() {
                         fail(inbox, &error);
                     }
                 }
-                #[cfg(all(feature = "test-build", target_os = "linux"))]
+                #[cfg(target_os = "linux")]
                 for (id, inbox, picture, source) in &job.surfaces {
                     if let Err(e) = surfaces.draw(g, current, active, job, *id, inbox, *picture, source.as_ref()) {
                         fail(inbox, &format!("Recording compositor (OBS-style): {e:#}"));
@@ -323,7 +323,7 @@ fn run() {
                 }
             }
         }
-        #[cfg(all(feature = "test-build", target_os = "linux"))]
+        #[cfg(target_os = "linux")]
         if let Some(g) = gpu.as_ref() {
             surfaces.hand_over(g);
         }
@@ -405,7 +405,7 @@ fn draw(g: &mut Compositor, current: &Project, active: &Canvas, job: &Job, tag: 
         let data = Arc::new(g.render(current, active, width, height)?);
         for (inbox, index) in &job.deliveries {
             if *index == rgba {
-                deliver(inbox, Picture { at, data: data.clone(), render: started.elapsed(), #[cfg(all(feature = "test-build", target_os = "linux"))] surface: None });
+                deliver(inbox, Picture { at, data: data.clone(), render: started.elapsed(), #[cfg(target_os = "linux")] surface: None });
             }
         }
     }
@@ -436,20 +436,20 @@ fn hand_over(pending: &mut HashMap<u64, Pending>, tag: u64, pictures: Vec<Vec<u8
     let pictures: Vec<Arc<Vec<u8>>> = pictures.into_iter().map(Arc::new).collect();
     for (inbox, index) in frame.deliveries {
         if let Some(data) = pictures.get(index) {
-            deliver(&inbox, Picture { at: frame.at, data: data.clone(), render: frame.render, #[cfg(all(feature = "test-build", target_os = "linux"))] surface: None });
+            deliver(&inbox, Picture { at: frame.at, data: data.clone(), render: frame.render, #[cfg(target_os = "linux")] surface: None });
         }
     }
 }
 
 /// Encoder surfaces the renderer draws into, imported once each, and pictures being drawn.
-#[cfg(all(feature = "test-build", target_os = "linux"))]
+#[cfg(target_os = "linux")]
 #[derive(Default)]
 struct Surfaces {
     /// By output and surface id.
     imported: HashMap<(u64, u32), (eframe::wgpu::Buffer, u32, u32)>,
     drawing: Vec<(Arc<std::sync::atomic::AtomicBool>, Inbox, Picture)>,
 }
-#[cfg(all(feature = "test-build", target_os = "linux"))]
+#[cfg(target_os = "linux")]
 impl Surfaces {
     #[allow(clippy::too_many_arguments)]
     fn draw(&mut self, g: &mut Compositor, current: &Project, active: &Canvas, job: &Job, output: u64, inbox: &Inbox, picture: Nv12, source: &dyn SurfaceSource) -> Result<()> {

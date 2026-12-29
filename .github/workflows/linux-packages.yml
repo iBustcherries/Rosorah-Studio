@@ -63,7 +63,8 @@ jobs:
         run: |
           dnf install -y --setopt=install_weak_deps=False git rpm-build gcc gcc-c++ make pkgconf-pkg-config \
             glib2-devel gstreamer1-devel gstreamer1-plugins-base-devel python3 glibc-devel.i686 \
-            libstdc++-devel.i686 vulkan-headers libglvnd-devel libdrm-devel clang lld llvm curl
+            libstdc++-devel.i686 vulkan-headers libglvnd-devel libdrm-devel clang lld llvm curl \
+            nasm libva-devel gnutls-devel nv-codec-headers clang-devel diffutils
           curl -sSf https://sh.rustup.rs | sh -s -- -y -q --profile minimal --default-toolchain 1.99.0
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - uses: actions/checkout@v4

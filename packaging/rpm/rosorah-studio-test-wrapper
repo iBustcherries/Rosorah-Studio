@@ -1,4 +1,0 @@
-#!/bin/sh
-# Starts Rosorah Studio Test. Game-capture hooks come from the Rosorah Studio install.
-cd /opt/rosorah-studio-test || exit 1
-exec ./rosorah-studio "$@"

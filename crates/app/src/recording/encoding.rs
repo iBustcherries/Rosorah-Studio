@@ -250,7 +250,6 @@ impl Codecs {
 
 /// The chosen encoder as the OBS-style engine opens it with the FFmpeg libraries: the same encoder
 /// and the same settings the classic engine gives the FFmpeg program, so the two compare fairly.
-#[cfg(feature = "test-build")]
 pub(super) struct Library {
     pub video: String,
     /// Encoder options, as the FFmpeg program would pass them to the encoder.
@@ -265,7 +264,6 @@ pub(super) struct Library {
     pub audio_options: Vec<(String, String)>,
     pub hardware: bool,
 }
-#[cfg(feature = "test-build")]
 impl Codecs {
     pub(super) fn library(&self, fps: u32) -> Library {
         let mut cmd = Command::new("ffmpeg");
