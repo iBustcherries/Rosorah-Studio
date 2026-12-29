@@ -33,11 +33,28 @@ struct VideoEncoder {
     /// Pictures arrive as RGBA (canvas sizes the graphics card can't convert) and are converted here.
     rgba: bool,
 }
+/// A finished picture: bytes in main memory, or (zero-copy) an encoder surface on the graphics card.
+#[derive(Clone)]
+enum Input {
+    Bytes(Arc<Vec<u8>>),
+    #[cfg(target_os = "linux")]
+    Surface(Arc<renderer::SurfaceFrame>),
+}
+impl Input {
+    fn of(picture: renderer::Picture) -> Self {
+        #[cfg(target_os = "linux")]
+        if let Some(surface) = picture.surface {
+            return Self::Surface(surface);
+        }
+        Self::Bytes(picture.data)
+    }
+}
 unsafe extern "C" fn release_picture(opaque: *mut std::ffi::c_void, _: *mut u8) {
     drop(unsafe { Box::from_raw(opaque as *mut Arc<Vec<u8>>) });
 }
 impl VideoEncoder {
-    fn open(library: &encoding::Library, canvas: &Canvas) -> Result<Self> {
+    /// `surfaces`: the pool the renderer draws into (zero-copy); otherwise frames are uploaded.
+    fn open(library: &encoding::Library, canvas: &Canvas, surfaces: Option<&ff::BufferRef>) -> Result<Self> {
         let (codec, av) = ff::Codec::encoder(&library.video)?;
         let (mut frames, mut device) = (None, None);
         unsafe {
@@ -59,7 +76,10 @@ impl VideoEncoder {
                 c.flags |= sys::AV_CODEC_FLAG_QSCALE as i32;
                 c.global_quality = q * sys::FF_QP2LAMBDA;
             }
-            if let Some((kind, path, options)) = &library.device {
+            if let Some(pool) = surfaces {
+                c.pix_fmt = sys::AVPixelFormat::AV_PIX_FMT_VAAPI;
+                c.hw_frames_ctx = sys::av_buffer_ref(pool.0);
+            } else if let Some((kind, path, options)) = &library.device {
                 let name = std::ffi::CString::new(*kind).unwrap();
                 let kind = sys::av_hwdevice_find_type_by_name(name.as_ptr());
                 let path = path.as_deref().map(|p| std::ffi::CString::new(p).unwrap());
@@ -158,10 +178,20 @@ impl VideoEncoder {
         }
         Ok(uploaded)
     }
-    fn encode(&mut self, picture: Option<(&Arc<Vec<u8>>, i64)>, outputs: &Outputs) -> Result<()> {
+    fn encode(&mut self, picture: Option<(&Input, i64)>, outputs: &Outputs) -> Result<()> {
         let frame = match picture {
-            Some((nv12, index)) => {
-                let frame = self.picture(nv12)?;
+            Some((input, index)) => {
+                let frame = match input {
+                    Input::Bytes(nv12) => self.picture(nv12)?,
+                    // Another reference to the surface; it goes back to the pool once the encoder is done.
+                    #[cfg(target_os = "linux")]
+                    Input::Surface(surface) => {
+                        let held = surface.0.downcast_ref::<super::vaapi::Held>().context("Not an encoder surface")?;
+                        let frame = ff::Frame(unsafe { sys::av_frame_clone((held.0).0) });
+                        ensure!(!frame.0.is_null(), "Out of memory for a frame");
+                        frame
+                    }
+                };
                 unsafe {
                     (*frame.0).pts = index;
                     if self.keyframe_every.is_some_and(|n| index % n == 0) {
@@ -327,7 +357,10 @@ impl AudioEncoder {
 }
 
 /// The classic video writer's clock, encoding each frame instead of writing it to a pipe.
-fn video_encoder(s: Arc<Shared>, mut encoder: VideoEncoder, outputs: Arc<Outputs>, first: Arc<Vec<u8>>) -> Result<()> {
+/// Pictures waiting for their turn, by output time (the classic engine's video queue, which holds
+/// encoder surfaces as well as pictures in memory here).
+type Pictures = Arc<Mutex<VecDeque<(Duration, Input)>>>;
+fn video_encoder(s: Arc<Shared>, mut encoder: VideoEncoder, outputs: Arc<Outputs>, pictures: Pictures, first: Input) -> Result<()> {
     let mut index = 0;
     let mut last = first;
     let (mut spent, mut counted, mut since) = (Duration::ZERO, 0u32, Instant::now());
@@ -343,9 +376,9 @@ fn video_encoder(s: Arc<Shared>, mut encoder: VideoEncoder, outputs: Arc<Outputs
             break;
         }
         {
-            let mut queue = s.video.lock().unwrap();
-            while queue.front().is_some_and(|v| v.at <= at) {
-                last = queue.pop_front().unwrap().data;
+            let mut queue = pictures.lock().unwrap();
+            while queue.front().is_some_and(|(when, _)| *when <= at) {
+                last = queue.pop_front().unwrap().1;
             }
         }
         let started = Instant::now();
@@ -388,6 +421,29 @@ fn audio_encoder(s: Arc<Shared>, mut encoders: Vec<AudioEncoder>, outputs: Arc<O
     Ok(())
 }
 
+/// Linear VA-API surfaces for the renderer to draw into, when the encoder is VA-API on the card
+/// the renderer uses and the driver shares them. `ROSORAH_ZERO_COPY=0` turns it off to compare.
+#[cfg(target_os = "linux")]
+fn zero_copy(library: &encoding::Library, canvas: &Canvas, format: renderer::Format) -> Option<Arc<super::vaapi::Surfaces>> {
+    let Some(("vaapi", Some(node), _)) = &library.device else { return None };
+    if std::env::var("ROSORAH_ZERO_COPY").is_ok_and(|v| v == "0") || !matches!(format, renderer::Format::Nv12(_)) {
+        return None;
+    }
+    let renderer = pollster::block_on(auroracast_gpu::Compositor::default_adapter_ids());
+    if renderer.is_none() || renderer != super::vaapi::node_ids(node) {
+        crate::capture_log::event("OBS-style engine: the encoder is on another graphics card than the renderer; uploading frames");
+        return None;
+    }
+    let attempt = || -> Result<Arc<super::vaapi::Surfaces>> {
+        let surfaces = super::vaapi::Surfaces::new(node, canvas.width, canvas.height)?;
+        // One surface shared up front, so a driver that can't is found before the stream starts.
+        let (_frame, id) = surfaces.take()?;
+        surfaces.export(id)?;
+        Ok(Arc::new(surfaces))
+    };
+    attempt().inspect_err(|e| crate::capture_log::event(format!("OBS-style engine: no zero-copy ({e:#}); uploading frames"))).ok()
+}
+
 pub(super) fn run(s: &Arc<Shared>, project: Arc<Mutex<(u64, Project)>>, canvas: Canvas, frames: FrameReader, output: &Output) -> Result<()> {
     let path = output.path();
     let mode = project.lock().unwrap().1.preferences.recording_encoder;
@@ -399,7 +455,7 @@ pub(super) fn run(s: &Arc<Shared>, project: Arc<Mutex<(u64, Project)>>, canvas: 
         _ => unreachable!("The OBS-style engine makes recordings and streams only"),
     }?;
     let library = selection.codecs.library(canvas.fps);
-    let label = format!("OBS-style · {}", selection.codecs.label());
+    let mut label = format!("OBS-style · {}", selection.codecs.label());
     {
         let mut view = s.view.lock().unwrap();
         view.details = format!("{} (encoded inside Rosorah)", selection.details);
@@ -410,14 +466,32 @@ pub(super) fn run(s: &Arc<Shared>, project: Arc<Mutex<(u64, Project)>>, canvas: 
     let format = renderer::Format::for_encoder(&canvas);
     let initial = project.lock().unwrap().1.clone();
     selected_project(&initial, &canvas)?;
-    let subscription = renderer::Subscription::new(&initial, frames, &canvas, format, canvas.fps);
-    let first = subscription.first(Duration::from_secs(20))?.data;
+    // Zero-copy: the renderer draws into the encoder's own surfaces (VA-API on the same card).
+    #[cfg(target_os = "linux")]
+    let surfaces = zero_copy(&library, &canvas, format);
+    #[cfg(not(target_os = "linux"))]
+    let surfaces: Option<()> = None;
+    let subscription = match (&surfaces, format) {
+        #[cfg(target_os = "linux")]
+        (Some(pool), renderer::Format::Nv12(picture)) => renderer::Subscription::into_surfaces(&initial, frames, &canvas, picture, canvas.fps, pool.clone()),
+        _ => renderer::Subscription::new(&initial, frames, &canvas, format, canvas.fps),
+    };
+    let first = Input::of(subscription.first(Duration::from_secs(20))?);
     if s.end.lock().unwrap().is_some() {
         bail!("Recording cancelled before it started");
     }
     ff::quiet();
-    let mut video = VideoEncoder::open(&library, &canvas)?;
+    #[cfg(target_os = "linux")]
+    let mut video = VideoEncoder::open(&library, &canvas, surfaces.as_ref().map(|s| &s.frames))?;
+    #[cfg(not(target_os = "linux"))]
+    let mut video = VideoEncoder::open(&library, &canvas, None)?;
     video.rgba = matches!(format, renderer::Format::Rgba);
+    if surfaces.is_some() {
+        label = label.replacen("OBS-style", "OBS-style · zero-copy", 1);
+    }
+    crate::capture_log::event(format!("{label}{}", if surfaces.is_some() { "" } else { " (frames uploaded to the encoder)" }));
+    #[cfg(test)]
+    eprintln!("engine: {label}");
     let audio = (0..s.track_map.len()).map(|t| AudioEncoder::open(&library, t + 1)).collect::<Result<Vec<_>>>()?;
     let mut streams = vec![ff::Params::of(&video.codec, String::new())?];
     for (t, encoder) in audio.iter().enumerate() {
@@ -447,7 +521,9 @@ pub(super) fn run(s: &Arc<Shared>, project: Arc<Mutex<(u64, Project)>>, canvas: 
         view.encoder = label.clone();
     }
     let (sv, sa, ov, oa) = (s.clone(), s.clone(), outputs.clone(), outputs.clone());
-    let video = writer(s.clone(), move || video_encoder(sv, video, ov, first));
+    let waiting: Pictures = Arc::default();
+    let queued = waiting.clone();
+    let video = writer(s.clone(), move || video_encoder(sv, video, ov, queued, first));
     let audio = writer(s.clone(), move || audio_encoder(sa, audio, oa));
     let mut last_picture: Option<Instant> = None;
     let mut worst_behind: Option<Duration> = None;
@@ -466,8 +542,8 @@ pub(super) fn run(s: &Arc<Shared>, project: Arc<Mutex<(u64, Project)>>, canvas: 
                         }
                         last_picture = Some(picture.at);
                         s.render_ns.store(picture.render.as_nanos() as u64, Ordering::Relaxed);
-                        let mut queue = s.video.lock().unwrap();
-                        queue.push_back(Video { at: time_of(units(at, canvas.fps as u64), canvas.fps as u64), data: picture.data });
+                        let mut queue = waiting.lock().unwrap();
+                        queue.push_back((time_of(units(at, canvas.fps as u64), canvas.fps as u64), Input::of(picture)));
                         while queue.len() > s.video_capacity {
                             queue.pop_front();
                             s.queue_drops.fetch_add(1, Ordering::Relaxed);
@@ -529,7 +605,7 @@ mod tests {
         let selection = encoding::select_stream(&canvas, auroracast_core::RecordingEncoder::Auto, 6000, || false, |_| {})?;
         let library = selection.codecs.library(canvas.fps);
         ff::quiet();
-        let mut encoder = VideoEncoder::open(&library, &canvas)?;
+        let mut encoder = VideoEncoder::open(&library, &canvas, None)?;
         let streams = Arc::new(vec![ff::Params::of(&encoder.codec, String::new())?]);
         let state = Arc::new(crate::streaming::State { destinations: Mutex::new(Vec::new()), stopping: AtomicBool::new(false), retry_now: Mutex::default() });
         let outputs = Outputs::start_targets_for_test(state, streams);
@@ -537,12 +613,101 @@ mod tests {
         let started = Instant::now();
         for index in 0..300 {
             picture[(index * 7919) % (1920 * 1080)] = (index % 200) as u8 + 30;
-            encoder.encode(Some((&Arc::new(picture.clone()), index as i64)), &outputs)?;
+            encoder.encode(Some((&Input::Bytes(Arc::new(picture.clone())), index as i64)), &outputs)?;
         }
         encoder.encode(None, &outputs)?;
         let per_frame = started.elapsed() / 300;
         println!("{} · {:.2} ms per frame", selection.codecs.label(), per_frame.as_secs_f64() * 1000.);
         assert!(per_frame < Duration::from_millis(16), "1080p60 needs under 16.7 ms a frame");
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod benchmark {
+    use super::*;
+    /// The same 1080p60 recording on whichever engine ROSORAH_OUTPUT_ENGINE picks: how much
+    /// processor time it takes (FFmpeg programs included), how busy the graphics card is, and
+    /// whether any frames were missed. Run each engine in turn in a release build.
+    #[test]
+    #[ignore = "Benchmark: needs FFmpeg, Vulkan and a hardware encoder; takes ROSORAH_BENCH_SECONDS (30)"]
+    fn record_1080p60_and_measure() -> Result<()> {
+        let seconds: u64 = std::env::var("ROSORAH_BENCH_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(30);
+        let mut project = Project::default();
+        project.sources[0].kind = auroracast_core::SourceKind::ScreenCapture;
+        project.scenes[0].layers.retain(|l| l.source == 1);
+        (project.canvases[0].width, project.canvases[0].height, project.canvases[0].fps) = (1920, 1080, 60);
+        let mut engine = rosorah_capture::Engine::default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        struct Feed(std::sync::mpsc::Sender<rosorah_capture::Producer>);
+        impl rosorah_capture::Backend for Feed {
+            fn run(self: Box<Self>, p: rosorah_capture::Producer, mut stop: tokio::sync::watch::Receiver<bool>, _: rosorah_capture::Options) -> Result<()> {
+                self.0.send(p)?;
+                while !*stop.borrow_and_update() {
+                    thread::sleep(Duration::from_millis(2));
+                }
+                Ok(())
+            }
+        }
+        engine.start(1, Box::new(Feed(tx)), rosorah_capture::Options::default())?;
+        let source = rx.recv_timeout(Duration::from_secs(2))?;
+        // A small picture the canvas stretches over the whole frame, new every frame: the whole
+        // picture changes each frame without the test itself costing much.
+        let picture = |n: u64| -> Vec<u8> { (0..64 * 36).flat_map(|i: u64| [((i * 7 + n * 3) % 255) as u8, ((i * 3 + n) % 255) as u8, ((n * 5) % 255) as u8, 255]).collect() };
+        source.publish(rosorah_capture::Frame { shared: None, width: 64, height: 36, rgba: picture(0) })?;
+        let folder = std::env::temp_dir().join(format!("rosorah-bench-{}", std::process::id()));
+        let usage = |who| unsafe {
+            let mut u: libc::rusage = std::mem::zeroed();
+            libc::getrusage(who, &mut u);
+            u.ru_utime.tv_sec as f64 + u.ru_utime.tv_usec as f64 / 1e6 + u.ru_stime.tv_sec as f64 + u.ru_stime.tv_usec as f64 / 1e6
+        };
+        let busy_files: Vec<_> = std::fs::read_dir("/sys/class/drm")?.flatten().map(|e| e.path().join("device/gpu_busy_percent")).filter(|p| p.exists()).collect();
+        let recording = Recording::start(&project, 0, engine.reader(), &folder)?;
+        while recording.shared.origin().is_none() {
+            assert!(recording.view().result.is_none(), "{:?}", recording.view().result);
+            thread::sleep(Duration::from_millis(5));
+        }
+        let (cpu_before, start) = (usage(libc::RUSAGE_SELF), Instant::now());
+        let (mut busy, mut samples, mut n) = (0f64, 0u32, 0u64);
+        let mut next_sample = Instant::now();
+        while start.elapsed() < Duration::from_secs(seconds) {
+            n += 1;
+            source.publish(rosorah_capture::Frame { shared: None, width: 64, height: 36, rgba: picture(n) })?;
+            let _ = engine.drain();
+            if Instant::now() >= next_sample {
+                next_sample += Duration::from_millis(100);
+                for file in &busy_files {
+                    busy += std::fs::read_to_string(file).ok().and_then(|t| t.trim().parse::<f64>().ok()).unwrap_or(0.);
+                }
+                samples += 1;
+            }
+            thread::sleep(Duration::from_micros(16_667));
+        }
+        let wall = start.elapsed().as_secs_f64();
+        let view = recording.view();
+        recording.stop();
+        let path = loop {
+            if let Some(result) = recording.view().result {
+                break result.map_err(|e| anyhow::anyhow!(e))?;
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        // Children (the classic engine's FFmpeg programs) count once they've exited.
+        let cpu = usage(libc::RUSAGE_SELF) - cpu_before + usage(libc::RUSAGE_CHILDREN);
+        engine.stop(1);
+        let frames = std::process::Command::new("ffprobe").args(["-v", "error", "-count_packets", "-select_streams", "v:0", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0"]).arg(&path).output()?;
+        println!(
+            "BENCH {} | {:.0} s | CPU {:.1}% of one core | GPU busy {:.1}% | {} frames recorded, {} missed, {} dropped in queue | {}",
+            view.encoder,
+            wall,
+            cpu / wall * 100.,
+            busy / samples.max(1) as f64 / busy_files.len().max(1) as f64,
+            String::from_utf8_lossy(&frames.stdout).trim(),
+            view.missed_frames,
+            view.queue_drops,
+            path.display()
+        );
+        let _ = std::fs::remove_dir_all(&folder);
         Ok(())
     }
 }

@@ -4,6 +4,8 @@
 mod encoding;
 #[cfg(feature = "test-build")]
 pub mod direct;
+#[cfg(all(feature = "test-build", target_os = "linux"))]
+mod vaapi;
 pub(crate) mod renderer;
 use anyhow::{Context, Result, bail, ensure};
 use auroracast_core::{Canvas, Id, Project};

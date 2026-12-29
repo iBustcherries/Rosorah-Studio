@@ -241,6 +241,8 @@ pub struct Compositor {
     /// Whether the last frame had something moving by itself (a scrolling layer).
     continuous: bool,
     pub adapter_name: String,
+    /// The graphics card's PCI vendor and device ids (for matching it with an encoder's).
+    pub adapter_ids: (u32, u32),
     pub software_adapter: bool,
     pub uploads: u64,
     pub vertex_allocations: u64,
@@ -287,6 +289,13 @@ fn ensure_lut(size: u32, texels: &[u8]) -> Result<()> {
 impl Compositor {
     pub async fn new() -> Result<Self> {
         Self::with_backends(if cfg!(target_os = "windows") { wgpu::Backends::DX12 | wgpu::Backends::VULKAN } else { wgpu::Backends::VULKAN }).await
+    }
+    /// The PCI vendor and device ids of the graphics card `new` would draw with.
+    pub async fn default_adapter_ids() -> Option<(u32, u32)> {
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor { backends: wgpu::Backends::VULKAN, ..Default::default() });
+        let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() }).await.ok()?;
+        let info = adapter.get_info();
+        Some((info.vendor, info.device))
     }
     /// A compositor drawing with one of these graphics APIs.
     pub async fn with_backends(backends: wgpu::Backends) -> Result<Self> {
@@ -399,6 +408,7 @@ impl Compositor {
             rings: HashMap::new(),
             nested: HashMap::new(),
             continuous: false,
+            adapter_ids: (info.vendor, info.device),
             adapter_name: info.name,
             software_adapter: info.device_type == wgpu::DeviceType::Cpu,
             uploads: 0,

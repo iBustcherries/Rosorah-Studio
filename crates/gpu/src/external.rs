@@ -347,3 +347,50 @@ pub(crate) const SHADER: &str = r#"
 }
 "#;
 
+
+/// Memory another driver made (an encoder's surface, shared as a dma-buf) as a buffer this
+/// device's shaders can write. The buffer keeps the memory; dropping it frees the import.
+#[cfg(target_os = "linux")]
+pub fn import_dmabuf_buffer(device: &wgpu::Device, fd: OwnedFd, size: u64) -> Result<wgpu::Buffer> {
+    let hal = unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }.context("Shared memory needs Vulkan")?;
+    ensure!(hal.enabled_device_extensions().contains(&ash::ext::external_memory_dma_buf::NAME), "This graphics driver can't import dma-bufs");
+    let raw = hal.raw_device().clone();
+    let instance = hal.shared_instance().raw_instance();
+    let kind = vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT;
+    let mut external = vk::ExternalMemoryBufferCreateInfo::default().handle_types(kind);
+    let info = vk::BufferCreateInfo::default().size(size).usage(vk::BufferUsageFlags::STORAGE_BUFFER).sharing_mode(vk::SharingMode::EXCLUSIVE).push_next(&mut external);
+    let buffer = unsafe { raw.create_buffer(&info, None) }?;
+    let requirements = unsafe { raw.get_buffer_memory_requirements(buffer) };
+    let fd_api = ash::khr::external_memory_fd::Device::new(instance, &raw);
+    let mut properties = vk::MemoryFdPropertiesKHR::default();
+    let usable = unsafe { fd_api.get_memory_fd_properties(kind, std::os::fd::AsRawFd::as_raw_fd(&fd), &mut properties) }.map(|_| properties.memory_type_bits).unwrap_or(0);
+    let Some(index) = (0..32).find(|i| requirements.memory_type_bits & usable & (1 << i) != 0).filter(|_| requirements.size <= size) else {
+        unsafe { raw.destroy_buffer(buffer, None) };
+        bail!("This device can't use the shared memory");
+    };
+    // Vulkan owns the descriptor once the import succeeds.
+    let fd = fd.into_raw_fd();
+    let mut import = vk::ImportMemoryFdInfoKHR::default().handle_type(kind).fd(fd);
+    let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().buffer(buffer);
+    let allocate = vk::MemoryAllocateInfo::default().allocation_size(size).memory_type_index(index).push_next(&mut import).push_next(&mut dedicated);
+    let memory = match unsafe { raw.allocate_memory(&allocate, None) } {
+        Ok(m) => m,
+        Err(e) => unsafe {
+            drop(OwnedFd::from_raw_fd(fd));
+            raw.destroy_buffer(buffer, None);
+            bail!("Couldn't import the shared memory: {e}");
+        },
+    };
+    if let Err(e) = unsafe { raw.bind_buffer_memory(buffer, memory, 0) } {
+        unsafe {
+            raw.free_memory(memory, None);
+            raw.destroy_buffer(buffer, None);
+        }
+        bail!("Couldn't use the shared memory: {e}");
+    }
+    drop(hal);
+    let buffer = unsafe { wgpu::hal::vulkan::Buffer::from_raw_managed(buffer, memory, 0, size) };
+    Ok(unsafe {
+        device.create_buffer_from_hal::<wgpu::hal::api::Vulkan>(buffer, &wgpu::BufferDescriptor { label: Some("Encoder surface"), size, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false })
+    })
+}

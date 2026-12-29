@@ -35,6 +35,14 @@ impl Nv12 {
     }
 }
 
+/// The converter's settings for one picture: its size and place, and its rows' layout in words.
+fn settings(device: &wgpu::Device, queue: &wgpu::Queue, picture: &Nv12, width: u32, height: u32, pitch: u32, chroma: u32) -> wgpu::Buffer {
+    let params = device.create_buffer(&wgpu::BufferDescriptor { label: Some("NV12 settings"), size: 48, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+    let [left, top, fit_width, fit_height] = picture.fit;
+    queue.write_buffer(&params, 0, bytemuck::cast_slice(&[picture.width, picture.height, left, top, fit_width, fit_height, width, height, pitch, chroma, 0, 0]));
+    params
+}
+
 struct Converter {
     pipeline: wgpu::ComputePipeline,
     layout: wgpu::BindGroupLayout,
@@ -51,6 +59,10 @@ struct Flight {
 #[derive(Default)]
 pub(crate) struct State {
     converter: Option<Converter>,
+    /// Settings for pictures drawn into someone else's memory, by picture, canvas size and layout.
+    target_settings: HashMap<(Nv12, u32, u32, u32, u32), wgpu::Buffer>,
+    /// Pictures drawn into someone else's memory that the graphics card hasn't finished yet.
+    targets_in_flight: Arc<AtomicUsize>,
     /// The converted picture and its settings, per picture and canvas size (reused every frame;
     /// the queue keeps each frame's use of them in order).
     outputs: HashMap<(Nv12, u32, u32), (wgpu::Buffer, wgpu::Buffer)>,
@@ -106,9 +118,7 @@ impl Compositor {
             let size = picture.bytes() as u64;
             let (storage, params) = self.nv12.outputs.entry((*picture, width, height)).or_insert_with(|| {
                 let storage = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("NV12 picture"), size, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
-                let params = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("NV12 settings"), size: 32, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-                let [left, top, fit_width, fit_height] = picture.fit;
-                self.queue.write_buffer(&params, 0, bytemuck::cast_slice(&[picture.width, picture.height, left, top, fit_width, fit_height, width, height]));
+                let params = settings(&self.device, &self.queue, picture, width, height, picture.width / 4, picture.width * picture.height / 4);
                 (storage, params)
             });
             let binding = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -145,6 +155,58 @@ impl Compositor {
             });
         }
         self.nv12.flights.push_back(Flight { tag, parts, mapped, failed, submission });
+        Ok(())
+    }
+
+    /// Draws the canvas and converts it straight into `target`, memory an encoder reads (its rows
+    /// `pitch` bytes apart, chroma from `chroma` bytes in), without copying anything out. `done`
+    /// is set once the graphics card has finished writing it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn begin_nv12_into(&mut self, project: &Project, canvas: &Canvas, width: u32, height: u32, picture: Nv12, target: &wgpu::Buffer, pitch: u32, chroma: u32, done: Arc<AtomicBool>) -> Result<()> {
+        anyhow::ensure!(pitch % 4 == 0 && chroma % 4 == 0 && pitch >= picture.width, "Unsupported picture layout");
+        self.render_gpu(project, canvas, width, height)?;
+        self.converter();
+        let converter = self.nv12.converter.as_ref().unwrap();
+        let target_view = &self.targets.get(&(canvas.id, width, height)).context("Canvas target missing")?.display;
+        let params = self.nv12.target_settings.entry((picture, width, height, pitch, chroma)).or_insert_with(|| settings(&self.device, &self.queue, &picture, width, height, pitch / 4, chroma / 4));
+        let binding = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("NV12 into a surface"),
+            layout: &converter.layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(target_view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&converter.sampler) },
+                wgpu::BindGroupEntry { binding: 2, resource: target.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: params.as_entire_binding() },
+            ],
+        });
+        let mut commands = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("NV12 into a surface") });
+        {
+            let mut pass = commands.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("NV12"), timestamp_writes: None });
+            pass.set_pipeline(&converter.pipeline);
+            pass.set_bind_group(0, &binding, &[]);
+            pass.dispatch_workgroups((picture.width / 4).div_ceil(8), (picture.height / 2).div_ceil(8), 1);
+        }
+        let in_flight = self.nv12.targets_in_flight.clone();
+        in_flight.fetch_add(1, Ordering::Relaxed);
+        self.queue.submit(Some(commands.finish()));
+        self.queue.on_submitted_work_done(move || {
+            in_flight.fetch_sub(1, Ordering::Relaxed);
+            done.store(true, Ordering::Release);
+        });
+        Ok(())
+    }
+    /// An encoder's surface (a dma-buf) as memory `begin_nv12_into` can draw into.
+    #[cfg(target_os = "linux")]
+    pub fn import_surface(&self, fd: std::os::fd::OwnedFd, size: u64) -> Result<wgpu::Buffer> {
+        crate::external::import_dmabuf_buffer(&self.device, fd, size)
+    }
+    /// Pictures still being drawn into someone else's memory.
+    pub fn targets_in_flight(&self) -> usize {
+        self.nv12.targets_in_flight.load(Ordering::Relaxed)
+    }
+    /// Lets finished work report itself (`done` flags, read-backs) without waiting.
+    pub fn poll(&self) -> Result<()> {
+        self.device.poll(wgpu::PollType::Poll)?;
         Ok(())
     }
 

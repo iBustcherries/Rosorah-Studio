@@ -6,6 +6,9 @@ struct Params {
     origin: vec2<u32>,
     fit: vec2<u32>,
     source: vec2<u32>,
+    // In 32-bit words: from one row to the next, and where the chroma rows start. A picture of
+    // its own has rows width bytes apart; an encoder's surface may have longer ones.
+    rows: vec2<u32>,
 };
 @group(0) @binding(0) var canvas: texture_2d<f32>;
 @group(0) @binding(1) var linear_sampler: sampler;
@@ -52,8 +55,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let cr = 128.0 + 224.0 * dot(c, vec3<f32>(0.5, -0.4542, -0.0458));
         chroma |= (byte(cb) | (byte(cr) << 8u)) << (pair * 16u);
     }
-    let words = p.size.x / 4u;
-    picture[y * words + id.x] = rows[0];
-    picture[(y + 1u) * words + id.x] = rows[1];
-    picture[p.size.x * p.size.y / 4u + (y / 2u) * words + id.x] = chroma;
+    let pitch = p.rows.x;
+    picture[y * pitch + id.x] = rows[0];
+    picture[(y + 1u) * pitch + id.x] = rows[1];
+    picture[p.rows.y + (y / 2u) * pitch + id.x] = chroma;
 }
