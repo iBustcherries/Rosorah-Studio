@@ -111,11 +111,7 @@ impl Retry {
     }
 }
 pub(crate) fn base() -> PathBuf {
-    std::env::current_exe()
-        .unwrap_or_default()
-        .parent()
-        .unwrap_or(std::path::Path::new("."))
-        .join("browser")
+    crate::identity::install_dir().join("browser")
 }
 // Twitch refuses to log in from older Chromium builds, so keep this current.
 const PYSIDE6_VERSION: &str = "6.12.0";
@@ -126,7 +122,7 @@ pub(crate) fn runtime_ready_marker() -> PathBuf {
 /// Python with PySide6 (and so Chromium) in `browser-runtime`, on Linux PySide6 for the system
 /// Python in `browser-runtime/site-packages`. A development build has none and downloads one.
 pub(crate) fn bundled_runtime() -> Option<PathBuf> {
-    let dir = std::env::current_exe().ok()?.parent()?.join("browser-runtime");
+    let dir = crate::identity::install_dir().join("browser-runtime");
     dir.join("rosorah-runtime.version").is_file().then_some(dir)
 }
 /// Whether chat, web panels and browser sources can start.

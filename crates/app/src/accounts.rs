@@ -60,11 +60,7 @@ impl Config {
                 .unwrap_or_default()
         };
         let mut config = read(Self::path());
-        let defaults = read(
-            std::env::current_exe()
-                .unwrap_or_default()
-                .with_file_name("accounts-defaults.json"),
-        );
+        let defaults = read(crate::identity::install_dir().join("accounts-defaults.json"));
         if config.twitch.id.is_empty() {
             config.twitch = defaults.twitch;
         }

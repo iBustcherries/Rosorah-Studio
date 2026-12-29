@@ -20,6 +20,20 @@ pub fn config_dir() -> PathBuf {
     auroracast_core::platform::config_root().join(FOLDER)
 }
 
+/// The folder holding the app's own files (browser, browser runtime, fonts, plugins): the program's
+/// folder. On Windows the test build sits in a `test` folder inside Rosorah Studio's and uses its files.
+pub fn install_dir() -> PathBuf {
+    let exe = std::env::current_exe().unwrap_or_default();
+    let dir = exe.parent().map_or_else(|| PathBuf::from("."), std::path::Path::to_path_buf);
+    if cfg!(all(feature = "test-build", windows))
+        && !dir.join("browser").is_dir()
+        && let Some(main) = dir.parent().filter(|p| p.join("browser").is_dir())
+    {
+        return main.to_path_buf();
+    }
+    dir
+}
+
 /// The test build starts from a copy of the real app's settings (scenes, streaming setup, themes),
 /// made once, so it opens on the same scenes. After that the two are separate.
 #[cfg(feature = "test-build")]

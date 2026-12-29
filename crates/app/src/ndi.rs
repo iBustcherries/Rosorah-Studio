@@ -53,11 +53,7 @@ fn plugin_files() -> Vec<std::path::PathBuf> {
     if let Some(dir) = gst::Registry::get().find_plugin("coreelements").and_then(|p| p.filename()).and_then(|f| f.parent().map(|d| d.to_path_buf())) {
         dirs.push(dir);
     }
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        dirs.push(dir.join("gstreamer"));
-    }
+    dirs.push(crate::identity::install_dir().join("gstreamer"));
     dirs.into_iter().map(|d| d.join(name)).collect()
 }
 /// The NDI installer sets NDI_RUNTIME_DIR_V6 for new programs only; a Rosorah already running

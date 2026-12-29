@@ -1,0 +1,35 @@
+name: Windows test build
+# Rosorah Studio Test (the OBS-style output engine) for Windows, from the work/obs-pipeline branch.
+on:
+  push:
+    branches: ['work/obs-pipeline']
+  workflow_dispatch:
+jobs:
+  test-build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Install verified media SDK
+        shell: pwsh
+        run: ./packaging/windows/install-gstreamer.ps1
+      - name: FFmpeg shared build (headers, libraries, DLLs)
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'ffmpeg-shared.7z'
+          & curl.exe -sSfL --retry 5 -o $archive 'https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.0.2-full_build-shared.7z'
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne '4D2060A8B34A940AA47D785142055BB92A63053781E55F2ACE4546EDD519A8F5') { throw 'FFmpeg download does not match its checksum' }
+          & 7z x -y "-o$env:RUNNER_TEMP" $archive | Out-Null
+          "FFMPEG_DIR=$env:RUNNER_TEMP\ffmpeg-9.0.2-full_build-shared" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "LIBCLANG_PATH=C:\Program Files\LLVM\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: Test build
+        shell: pwsh
+        run: |
+          $env:GSTREAMER_1_0_ROOT_MSVC_X86_64 = 'C:\gstreamer\1.0\msvc_x86_64'
+          ./packaging/windows/build-test.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-test-build
+          path: dist/Rosorah-Studio-Test-*-windows.zip
+          if-no-files-found: error

@@ -435,9 +435,8 @@ fn run(
 }
 
 fn service_url() -> String {
-    let packaged = std::env::current_exe()
+    let packaged = std::fs::read(crate::identity::install_dir().join("kofi-service.json"))
         .ok()
-        .and_then(|p| std::fs::read(p.with_file_name("kofi-service.json")).ok())
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
         .and_then(|v| v["url"].as_str().map(str::to_owned));
     packaged
