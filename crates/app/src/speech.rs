@@ -65,7 +65,7 @@ pub fn voice(id: &str) -> &'static Voice {
     VOICES.iter().find(|v| v.id == id).unwrap_or(&VOICES[0])
 }
 fn folder() -> PathBuf {
-    auroracast_core::platform::config_root().join("rosorah-studio/speech")
+    crate::identity::config_dir().join("speech")
 }
 fn piper_program() -> PathBuf {
     folder().join("piper").join(if cfg!(windows) { "piper.exe" } else { "piper" })

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 /// Where theme files live: ~/.config/rosorah-studio/themes, %APPDATA%\rosorah-studio\themes.
 pub fn folder() -> PathBuf {
-    auroracast_core::platform::config_root().join("rosorah-studio/themes")
+    crate::identity::config_dir().join("themes")
 }
 
 #[derive(Deserialize, Default)]

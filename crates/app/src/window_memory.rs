@@ -17,7 +17,7 @@ pub struct Placement {
     pub fullscreen: bool,
 }
 fn path() -> PathBuf {
-    auroracast_core::platform::config_root().join("rosorah-studio/window.json")
+    crate::identity::config_dir().join("window.json")
 }
 pub fn load() -> Placement {
     std::fs::read(path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()

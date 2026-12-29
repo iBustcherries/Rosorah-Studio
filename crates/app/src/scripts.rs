@@ -38,7 +38,7 @@ pub struct Scripts {
 }
 /// Where scripts live.
 pub fn folder() -> PathBuf {
-    auroracast_core::platform::config_root().join("rosorah-studio/scripts")
+    crate::identity::config_dir().join("scripts")
 }
 /// The .lua files in the scripts folder, by name.
 pub fn available() -> Vec<String> {

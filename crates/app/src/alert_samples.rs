@@ -12,7 +12,7 @@ pub struct Sample {
 }
 
 pub fn folder() -> PathBuf {
-    auroracast_core::platform::config_root().join("rosorah-studio/alert-samples")
+    crate::identity::config_dir().join("alert-samples")
 }
 
 /// Creates any missing samples and returns those available. Animations are skipped without FFmpeg.

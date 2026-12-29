@@ -4,6 +4,8 @@
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 mod relay;
+#[cfg(feature = "test-build")]
+pub mod direct;
 use anyhow::{Context, Result, ensure};
 use auroracast_core::Project;
 pub use relay::{Hub, REPLAY, save_replay};
@@ -248,8 +250,7 @@ impl Config {
         }
     }
     pub fn path() -> PathBuf {
-        auroracast_core::platform::config_root()
-            .join("rosorah-studio/streaming.json")
+        crate::identity::config_dir().join("streaming.json")
     }
     pub fn load(path: &Path) -> Result<Self> {
         if !path.exists() {

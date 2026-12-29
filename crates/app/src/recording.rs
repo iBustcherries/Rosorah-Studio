@@ -2,6 +2,8 @@
 //! encoder pipe. Fixed-rate writers share a monotonic clock; missed video is
 //! repeated and missing audio is silence, so a stall never shortens one stream.
 mod encoding;
+#[cfg(feature = "test-build")]
+pub mod direct;
 pub(crate) mod renderer;
 use anyhow::{Context, Result, bail, ensure};
 use auroracast_core::{Canvas, Id, Project};
@@ -685,6 +687,14 @@ fn run(
     }
     if matches!(output, Output::Ndi(_) | Output::Spout(_)) {
         return run_shared(s, project, canvas, frames, output);
+    }
+    // ROSORAH_OUTPUT_ENGINE=obs-style runs the same recordings and streams (the tests too) on it.
+    #[cfg(feature = "test-build")]
+    if matches!(output, Output::Recording(_) | Output::Streaming(_))
+        && (project.lock().unwrap().1.preferences.output_engine == auroracast_core::OutputEngine::ObsStyle
+            || std::env::var("ROSORAH_OUTPUT_ENGINE").is_ok_and(|e| e == "obs-style"))
+    {
+        return direct::run(s, project, canvas, frames, output);
     }
     let path = output.path();
     let mode = project.lock().unwrap().1.preferences.recording_encoder;

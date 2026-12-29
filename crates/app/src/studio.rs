@@ -19,6 +19,9 @@ fn muted() -> Color32 {
     crate::appearance::current().muted
 }
 pub fn default_project_path() -> PathBuf {
+    if cfg!(feature = "test-build") {
+        return crate::identity::config_dir().join("project.json");
+    }
     let base = auroracast_core::platform::config_root();
     migrate_project(&base)
 }
@@ -6783,8 +6786,8 @@ impl Studio {
         for mut tab in self.workspace.windows.clone() {
             let id = egui::ViewportId::from_hash_of(("panel-window", tab));
             let builder = egui::ViewportBuilder::default()
-                .with_title(format!("{} · Rosorah Studio", self.panel_title(tab)))
-                .with_app_id("io.rosorah.Studio")
+                .with_title(format!("{} · {}", self.panel_title(tab), crate::identity::NAME))
+                .with_app_id(crate::identity::APP_ID)
                 .with_inner_size([440., 600.])
                 .with_min_inner_size([260., 200.]);
             let mut redock = false;
@@ -7502,6 +7505,18 @@ impl Studio {
                             if ui.text_edit_singleline(&mut self.record_folder).changed() {
                                 self.project.preferences.recording_directory = self.record_folder.clone(); changed = true;
                             }
+                            #[cfg(feature = "test-build")]
+                            {
+                                ui.add_space(10.);
+                                ui.strong("Output engine");
+                                use auroracast_core::OutputEngine;
+                                let engine = &mut self.project.preferences.output_engine;
+                                ui.horizontal(|ui| {
+                                    changed |= ui.selectable_value(engine, OutputEngine::Classic, "Classic").changed();
+                                    changed |= ui.selectable_value(engine, OutputEngine::ObsStyle, "OBS-style (test)").changed();
+                                });
+                                note(ui, "Classic sends frames to FFmpeg programs. OBS-style encodes inside Rosorah straight from the graphics card and drops frames the way OBS does when the connection can't keep up. Takes effect at the next Record or Go live.");
+                            }
                             if self.advanced() {
                                 ui.add_space(10.);
                                 ui.strong("Output encoder");
@@ -7610,7 +7625,7 @@ if changed{self.changed();}
             changed |= ui.checkbox(&mut self.project.preferences.workspace.send_reports, "Send crash and stream disconnect reports to the developer automatically").changed();
             note(ui, "Off: Rosorah asks each time. Reports include Rosorah's log, your Windows/Linux version and graphics card, never stream keys, passwords or chat messages. Help > Report a bug sends one yourself.");
             if ui.button("Open the log folder").clicked() {
-                let _ = crate::desktop::open(auroracast_core::platform::config_root().join("rosorah-studio").join("logs"));
+                let _ = crate::desktop::open(crate::identity::config_dir().join("logs"));
             }
         });
         ui.add_space(20.);

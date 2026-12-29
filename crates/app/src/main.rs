@@ -82,6 +82,9 @@ mod speech;
 mod sports;
 mod streaming;
 mod updates;
+mod identity;
+#[cfg(feature = "test-build")]
+mod ff;
 mod studio;
 mod video;
 mod virtual_camera;
@@ -229,7 +232,7 @@ fn windows_runtime() {
     let Some(gst) = gstreamer_root() else {
         let text: Vec<u16> = "Rosorah Studio can't start because its media runtime (GStreamer) is missing.\n\nRun the Rosorah Studio installer again to repair it."
             .encode_utf16().chain(Some(0)).collect();
-        let title: Vec<u16> = "Rosorah Studio".encode_utf16().chain(Some(0)).collect();
+        let title: Vec<u16> = crate::identity::NAME.encode_utf16().chain(Some(0)).collect();
         unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), 0x10) };
         std::process::exit(1);
     };
@@ -260,6 +263,7 @@ fn windows_runtime() {
 fn main() -> Result<()> {
     #[cfg(windows)]
     windows_runtime();
+    identity::seed_from_main();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
@@ -335,10 +339,10 @@ fn main() -> Result<()> {
     }
     let page = option(&args, "--page").unwrap_or("studio".into());
     let viewport = eframe::egui::ViewportBuilder::default()
-        .with_title("Rosorah Studio")
+        .with_title(crate::identity::NAME)
         .with_inner_size([1440., 900.])
         .with_min_inner_size([1100., 700.])
-        .with_app_id("io.rosorah.Studio")
+        .with_app_id(crate::identity::APP_ID)
         .with_decorations(!title_bar::wanted(project.preferences.workspace.appearance.title_bar))
         .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icons/app-256.png")).unwrap_or_default());
     // Open the way it was left (screenshots always use the standard window).
@@ -354,7 +358,7 @@ fn main() -> Result<()> {
     };
     let _launch_hook = launch_hook::Guard::start();
     eframe::run_native(
-        "Rosorah Studio",
+        crate::identity::NAME,
         options,
         Box::new(move |cc| {
             browser_chat::remember_window(cc);

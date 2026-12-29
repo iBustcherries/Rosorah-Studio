@@ -145,7 +145,7 @@ pub(crate) fn runtime_env() -> Vec<(&'static str, std::ffi::OsString)> {
 }
 pub(crate) fn venv() -> PathBuf {
     #[cfg(windows)]
-    { auroracast_core::platform::config_root().join("rosorah-studio/browser-runtime") }
+    { crate::identity::config_dir().join("browser-runtime") }
     #[cfg(not(windows))]
     { std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(||PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share")).join("rosorah-studio/browser-runtime") }
 }

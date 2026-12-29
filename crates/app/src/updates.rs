@@ -177,6 +177,11 @@ impl Updates {
         if matches!(self.state(), State::Checking | State::Downloading(..)) {
             return;
         }
+        // The test build is installed by hand; the releases page holds the real app.
+        if !crate::identity::UPDATES {
+            *self.state.lock().unwrap() = State::UpToDate;
+            return;
+        }
         *self.state.lock().unwrap() = State::Checking;
         let (state, ctx) = (self.state.clone(), ctx.clone());
         std::thread::spawn(move || {

@@ -239,6 +239,40 @@ pub fn save_replay(path: &std::path::Path) -> Result<()> {
         bail!("Saved as {} (couldn't repackage it as MP4)", temporary.display())
     }
 }
+/// Fills the replay buffer from FLV bytes as the OBS-style engine's muxer writes them, the way
+/// `dispatch` does from the FFmpeg program's; a tag not yet whole stays in `pending`.
+#[cfg(feature = "test-build")]
+pub(super) fn replay_ingest(pending: &mut Vec<u8>, started: &mut bool) -> Result<()> {
+    if !*started {
+        if pending.len() < 13 {
+            return Ok(());
+        }
+        let mut r = REPLAY.lock().unwrap();
+        r.clear();
+        r.file = pending.drain(..13).collect();
+        *started = true;
+    }
+    while pending.len() >= 11 {
+        let whole = 11 + u24(&pending[1..4]) as usize + 4;
+        if pending.len() < whole {
+            break;
+        }
+        let tag = read_tag(&mut &pending[..whole])?.context("Truncated FLV tag")?;
+        pending.drain(..whole);
+        let kind = header_kind(&tag.data);
+        let mut r = REPLAY.lock().unwrap();
+        if !r.enabled {
+            r.tags.clear();
+            r.bytes = 0;
+        } else if kind.is_some() {
+            r.headers.retain(|t| header_kind(&t.data) != kind);
+            r.headers.push(tag);
+        } else {
+            r.push(&tag);
+        }
+    }
+    Ok(())
+}
 fn dispatch(
     mut input: impl Read,
     headers: &Mutex<Headers>,

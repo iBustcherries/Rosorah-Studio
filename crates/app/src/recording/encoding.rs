@@ -248,6 +248,70 @@ impl Codecs {
     }
 }
 
+/// The chosen encoder as the OBS-style engine opens it with the FFmpeg libraries: the same encoder
+/// and the same settings the classic engine gives the FFmpeg program, so the two compare fairly.
+#[cfg(feature = "test-build")]
+pub(super) struct Library {
+    pub video: String,
+    /// Encoder options, as the FFmpeg program would pass them to the encoder.
+    pub options: Vec<(String, String)>,
+    /// `-q:v`: constant quality through the generic quality setting.
+    pub quality: Option<i32>,
+    /// A keyframe forced every two seconds (AMF's low latency mode ignores the GOP size).
+    pub force_keyframes: bool,
+    /// Hardware the frames are uploaded to first: FFmpeg's device type, device and its options.
+    pub device: Option<(&'static str, Option<String>, Vec<(String, String)>)>,
+    pub audio: &'static str,
+    pub audio_options: Vec<(String, String)>,
+    pub hardware: bool,
+}
+#[cfg(feature = "test-build")]
+impl Codecs {
+    pub(super) fn library(&self, fps: u32) -> Library {
+        let mut cmd = Command::new("ffmpeg");
+        self.video_args(&mut cmd, fps);
+        let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        let mut library = Library {
+            video: self.video.into(),
+            options: Vec::new(),
+            quality: None,
+            force_keyframes: false,
+            device: match &self.acceleration {
+                Acceleration::Vaapi { device, .. } => Some(("vaapi", Some(device.to_string_lossy().into_owned()), Vec::new())),
+                #[cfg(windows)]
+                Acceleration::NvencD3d11 => Some(("d3d11va", None, vec![("vendor_id".into(), "0x10de".into())])),
+                _ => None,
+            },
+            audio: self.audio,
+            audio_options: Vec::new(),
+            hardware: self.hardware(),
+        };
+        for pair in args.chunks(2) {
+            let [key, value] = pair else { continue };
+            let key = key.trim_start_matches('-');
+            let key = key.strip_suffix(":v").unwrap_or(key);
+            match key {
+                "c" => library.video = value.clone(),
+                // The engine hands over NV12 frames (or hardware frames) itself.
+                "vf" | "pix_fmt" => {}
+                "force_key_frames" => library.force_keyframes = true,
+                "q" => library.quality = value.parse().ok(),
+                _ => library.options.push((key.into(), value.clone())),
+            }
+        }
+        // As the classic engine's output arguments set them.
+        if self.stream_kbps.is_some() {
+            library.audio_options.push(("b".into(), "160k".into()));
+        } else if self.audio == "aac" {
+            library.audio_options.push(("b".into(), "192k".into()));
+        }
+        if self.audio != "aac" {
+            library.audio_options.push(("compression_level".into(), "1".into()));
+        }
+        library
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct Selection {
     pub codecs: Codecs,

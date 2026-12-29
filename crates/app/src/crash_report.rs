@@ -47,7 +47,7 @@ pub struct Report {
 }
 
 fn dir() -> PathBuf {
-    auroracast_core::platform::config_root().join("rosorah-studio").join("logs")
+    crate::identity::config_dir().join("logs")
 }
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()

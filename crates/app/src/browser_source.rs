@@ -51,7 +51,7 @@ pub fn address(text: &str) -> Option<String> {
 /// Where a browser source keeps its sign-ins and cookies. Each source has its own, apart from
 /// Rosorah's account sign-ins.
 pub fn storage(id: Id) -> std::path::PathBuf {
-    auroracast_core::platform::config_root().join(format!("rosorah-studio/browser-sources/{id}"))
+    crate::identity::config_dir().join(format!("browser-sources/{id}"))
 }
 pub struct BrowserBackend {
     pub id: Id,

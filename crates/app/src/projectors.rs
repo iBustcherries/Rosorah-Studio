@@ -87,7 +87,7 @@ impl Studio {
             };
             let builder = egui::ViewportBuilder::default()
                 .with_title(format!("{title} · Projector · Rosorah Studio"))
-                .with_app_id("io.rosorah.Studio")
+                .with_app_id(crate::identity::APP_ID)
                 .with_inner_size([960., 540.])
                 .with_min_inner_size([240., 135.]);
             let mut projector = std::mem::replace(&mut self.projectors[index], Projector { id: pid, show, textures: Default::default(), drawn: Instant::now(), fullscreen });
