@@ -168,6 +168,8 @@ unsafe impl Send for Muxer {}
 unsafe extern "C" fn interrupted(opaque: *mut std::ffi::c_void) -> i32 {
     unsafe { (*(opaque as *const Arc<AtomicBool>)).load(Ordering::Relaxed) as i32 }
 }
+// FFmpeg 7 made the bytes `const`; earlier versions (Ubuntu 24.04's 6.1) declare them mutable. The
+// callback only reads them, so it's handed over as whichever pointer type these headers declare.
 unsafe extern "C" fn write_memory(opaque: *mut std::ffi::c_void, data: *const u8, size: i32) -> i32 {
     unsafe {
         let sink = &mut *(opaque as *mut Box<dyn FnMut(&[u8]) + Send>);
@@ -197,7 +199,7 @@ impl Muxer {
         unsafe {
             const SIZE: usize = 64 * 1024;
             let buffer = sys::av_malloc(SIZE) as *mut u8;
-            let io = sys::avio_alloc_context(buffer, SIZE as i32, 1, &mut *memory as *mut Box<dyn FnMut(&[u8]) + Send> as *mut _, None, Some(write_memory), None);
+            let io = sys::avio_alloc_context(buffer, SIZE as i32, 1, &mut *memory as *mut Box<dyn FnMut(&[u8]) + Send> as *mut _, None, Some(std::mem::transmute(write_memory as unsafe extern "C" fn(*mut std::ffi::c_void, *const u8, i32) -> i32)), None);
             if io.is_null() {
                 sys::avformat_free_context(context);
                 bail!("Out of memory for the replay buffer");
